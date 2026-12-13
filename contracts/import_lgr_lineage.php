@@ -37,6 +37,16 @@ function norm_region(?string $r): string {
     return $r;
 }
 const CONFIRMED_SUCCESSORS = ['East Surrey Council (2027)', 'West Surrey Council (2027)'];
+// Corrections from the minded-to decision letters (Oct/Dec 2026), where the
+// source graph disagrees with government. Predecessor => successor links to DROP:
+const EXCLUDED_EDGES = [
+    ['West Oxfordshire District Council', 'Greater Oxford Council'],  // wholly in Northern Oxfordshire
+    ['New Forest District Council', 'South West Hampshire Council'],  // wholly in Mid Hampshire
+];
+// Successor display names to correct (key/status still derived from the source name).
+const RENAMED_SUCCESSORS = [
+    'Brighton and Hove City Council' => 'Brighton and Hove Council',  // expanded council, per letter
+];
 // Areas whose government decision was WITHDRAWN (July 2026 decisions withdrawn
 // 29 Oct 2026; Norfolk/Suffolk withdrawn 7 Sep 2026) and now 'under review'.
 // reorg.php hides these. Includes Plymouth/Torbay expansions from the Devon decision.
@@ -204,6 +214,7 @@ $ins_lin = $pdo->prepare("
 $unmatched = [];
 foreach ($merges as $m) {
     $pred = $m['pred']; $succ = $m['succ'];
+    if (in_array([$pred, $succ], EXCLUDED_EDGES, true)) continue;
     $pred_lad = $gss_by_name[$pred] ?? null;
     if (!$pred_lad) $unmatched[] = $pred;
     // "live" only when the successor genuinely already exists — i.e. its own
@@ -214,7 +225,7 @@ foreach ($merges as $m) {
     // data doesn't flag this, so keep it here or a re-import reverts to 'proposed'.
     if ($status === 'proposed' && in_array($succ, CONFIRMED_SUCCESSORS, true)) $status = 'confirmed';
     if (in_array($succ, WITHDRAWN_SUCCESSORS, true)) $status = 'withdrawn';
-    $ins_lin->execute([$pred_lad, $pred, $succ_key[$succ], $succ, $status, $year]);
+    $ins_lin->execute([$pred_lad, $pred, $succ_key[$succ], RENAMED_SUCCESSORS[$succ] ?? $succ, $status, $year]);
 }
 
 // Constituent-partner (combined authority) layer. Normalise the "Partmer" typo.
