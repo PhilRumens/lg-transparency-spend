@@ -105,8 +105,14 @@ $total_succ       = count($succ);
 $total_preds      = count(array_unique(array_column($rows, 'pred_lad_code')));
 $preds_with_data  = count(array_unique(array_filter(array_map(
     fn($r) => (int)$r['c_count'] > 0 ? $r['pred_lad_code'] : null, $rows))));
-$total_contracts  = array_sum(array_column($succ, 'contracts'));
-$total_value      = array_sum(array_column($succ, 'value'));
+// Count each predecessor ONCE: a council split across several successors
+// (e.g. a county feeding 3-5 new unitaries) appears in each card, but must not
+// be summed once per card in the headline. c_count/c_value depend only on the
+// predecessor, so keying by pred_lad_code de-duplicates safely.
+$pred_once = [];
+foreach ($rows as $r) $pred_once[$r['pred_lad_code']] = $r;
+$total_contracts  = array_sum(array_map(fn($r) => (int)$r['c_count'], $pred_once));
+$total_value      = array_sum(array_map(fn($r) => (float)$r['c_value'], $pred_once));
 
 // Status → tag class + label.
 function reorg_tag(string $status): string {
