@@ -281,6 +281,7 @@ CREATE TABLE `ct_council_summary_fy` (
   `total_spend` decimal(18,2) NOT NULL DEFAULT 0.00,
   `payment_count` int(11) NOT NULL DEFAULT 0,
   `supplier_count` int(11) NOT NULL DEFAULT 0,
+  `months_covered` tinyint(3) unsigned DEFAULT NULL,
   `updated_at` datetime NOT NULL DEFAULT current_timestamp() ON UPDATE current_timestamp(),
   PRIMARY KEY (`lad_code`,`fy_year`),
   KEY `idx_fy_spend` (`fy_year`,`total_spend` DESC)

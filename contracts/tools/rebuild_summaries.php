@@ -144,6 +144,9 @@ function build_into(PDO $pdo, string $table, string $tmp): void
                 ")->execute([$lad, $share, $share, $jointName]);
             }
         }
+        // Months-of-data per council-year (council.php hides < 12). Shadow table.
+        require_once __DIR__ . '/lib_months_covered.php';
+        fill_months_covered($pdo, $tmp);
         return;
 
     case 'ct_supplier_summary_nation_fy':

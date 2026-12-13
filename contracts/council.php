@@ -38,7 +38,8 @@ if (!preg_match('/^[A-Z]\d{8}$/', $lad_code)) {
         $fy_stmt = $pdo->prepare("
             SELECT cc.council, cc.lad_code, cc.council_type, cc.region, cc.population,
                    COALESCE(csf.total_spend, 0) as total_spend,
-                   COALESCE(csf.payment_count, 0) as payment_count
+                   COALESCE(csf.payment_count, 0) as payment_count,
+                   csf.months_covered
             FROM ct_council_config cc
             LEFT JOIN ct_council_summary_fy csf
               ON csf.lad_code = cc.lad_code AND csf.fy_year = ?
@@ -89,6 +90,16 @@ if (!preg_match('/^[A-Z]\d{8}$/', $lad_code)) {
             str_contains(strtolower($c['council']), $search_lower) ||
             str_contains(strtolower($c['council_type'] ?? ''), $search_lower)
         ));
+    }
+
+    // Partial years: hide council-years with < 12 months of data (months_covered is
+    // filled by rebuild_summaries via scripts/lib_months_covered.php). NULL = unknown, kept.
+    $partial_councils = [];
+    if ($fy !== 'all') {
+        $is_partial = fn($c) => $c['months_covered'] !== null && (int)$c['months_covered'] < 12;
+        $partial_councils = array_values(array_filter($visible_councils, $is_partial));
+        $visible_councils = array_values(array_filter($visible_councils, fn($c) => !$is_partial($c)));
+        usort($partial_councils, fn($a, $b) => strcasecmp($a['council'], $b['council']));
     }
 
     $c_per_page = 50;
@@ -182,6 +193,13 @@ if (!preg_match('/^[A-Z]\d{8}$/', $lad_code)) {
         echo '</ul>';
         if ($c_page < $c_total_pages) echo '<div class="govuk-pagination__next"><a class="govuk-link govuk-pagination__link" href="?' . $qs_base . '&page=' . ($c_page+1) . '" rel="next"><span class="govuk-pagination__link-title">Next</span></a></div>';
         echo '</nav>';
+    }
+    if ($partial_councils) {
+        echo '<div class="govuk-inset-text" style="margin-top:30px"><p class="govuk-body"><strong>Incomplete year</strong> &ndash; these councils have fewer than 12 months of data for ' . htmlspecialchars($fy_options[$fy] ?? $fy) . ', so are left out of the table and figures above:</p><ul class="govuk-list govuk-list--bullet">';
+        foreach ($partial_councils as $pc) {
+            echo '<li><a class="govuk-link" href="/contracts/council.php?id=' . urlencode($pc['lad_code']) . '&fy=' . urlencode($fy) . '">' . htmlspecialchars($pc['council']) . '</a> &ndash; ' . (int)$pc['months_covered'] . ' of 12 months</li>';
+        }
+        echo '</ul></div>';
     }
     layout_foot(true);
     exit;
