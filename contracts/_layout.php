@@ -114,6 +114,7 @@ function layout_head(string $title, string $active = ''): void {
     .ct-tag { display: inline-block; padding: 2px 8px; font-size: 0.75rem; font-weight: 700; border-radius: 3px; white-space: nowrap; }
     .ct-tag--complete { background: #f3f2f1; color: #0b0c0c; }
     .ct-tag--active { background: #cce2d8; color: #005a30; }
+    .ct-tag--confirmed { background: #bbd4ea; color: #0c2d4a; }
     .ct-tag--planned, .ct-tag--planning { background: #fff7bf; color: #594d00; }
     .ct-tag--cancelled { background: #fcd6d6; color: #942514; }
     .govuk-table__cell--numeric { font-variant-numeric: tabular-nums; }

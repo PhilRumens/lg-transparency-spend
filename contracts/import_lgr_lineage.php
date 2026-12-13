@@ -36,6 +36,8 @@ function norm_region(?string $r): string {
     if (strcasecmp($r, 'Yorkshire and The Humber') === 0) return 'Yorkshire and the Humber';
     return $r;
 }
+const CONFIRMED_SUCCESSORS = ['East Surrey Council (2027)', 'West Surrey Council (2027)'];
+
 /** Parse status + go-live year out of a provisional successor name. */
 function parse_status(string $name, bool $has_gss): array {
     $year = null;
@@ -171,6 +173,9 @@ foreach ($merges as $m) {
     // TO-ID node carries a GSS AND we kept that GSS as its key (not an LGR stub).
     $succ_is_live = strncmp($succ_key[$succ], 'LGR', 3) !== 0;
     [$status, $year] = parse_status($succ, $succ_is_live);
+    // Government-confirmed successors (Structural Changes Order made). The source
+    // data doesn't flag this, so keep it here or a re-import reverts to 'proposed'.
+    if ($status === 'proposed' && in_array($succ, CONFIRMED_SUCCESSORS, true)) $status = 'confirmed';
     $ins_lin->execute([$pred_lad, $pred, $succ_key[$succ], $succ, $status, $year]);
 }
 

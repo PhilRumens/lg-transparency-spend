@@ -112,6 +112,7 @@ $total_value      = array_sum(array_column($succ, 'value'));
 function reorg_tag(string $status): string {
     switch ($status) {
         case 'live':     return '<span class="ct-tag ct-tag--active">Live</span>';
+        case 'confirmed': return '<span class="ct-tag ct-tag--confirmed">Confirmed</span>';
         case 'tbd':      return '<span class="ct-tag ct-tag--planned">Boundary TBD</span>';
         default:         return '<span class="ct-tag ct-tag--planned">Proposed</span>';
     }
