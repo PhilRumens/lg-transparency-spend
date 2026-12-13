@@ -39,7 +39,7 @@ $sql = "
     LEFT JOIN ct_council_config cc ON cc.lad_code = l.pred_lad_code
     LEFT JOIN ct_contract_register_entries e
            ON e.council = cc.council AND e.is_tech = 1 $active_clause
-    WHERE l.edge_type = 'Merge/Split'
+    WHERE l.edge_type = 'Merge/Split' AND l.status <> 'withdrawn'
     GROUP BY l.succ_key, l.pred_lad_code
     ORDER BY l.succ_name, l.pred_name";
 $rows = $pdo->query($sql)->fetchAll(PDO::FETCH_ASSOC);
@@ -60,7 +60,7 @@ $shared_sql = "
     JOIN ct_contract_register_entries e
          ON e.council = cc.council AND e.is_tech = 1 $active_clause
     LEFT JOIN ct_suppliers su ON su.canonical_name = e.supplier_canon
-    WHERE l.edge_type = 'Merge/Split'
+    WHERE l.edge_type = 'Merge/Split' AND l.status <> 'withdrawn'
       AND e.supplier_canon IS NOT NULL AND e.supplier_canon <> ''
     GROUP BY l.succ_key, e.supplier_canon
     HAVING councils >= 2
@@ -132,7 +132,8 @@ layout_head('Reorganisation – Experimental', 'reorg.php');
 <p class="govuk-body-l" style="color:#505a5f;margin-bottom:25px">
   Proposed unitary authorities from the English Devolution White Paper, showing the
   tech contracts each new unitary will inherit — rolled up from the contract
-  registers of its predecessor councils.
+  registers of its predecessor councils. Areas whose government decision has been
+  withdrawn and are back under review are not shown.
 </p>
 
 <div class="govuk-grid-row" style="margin-bottom:25px">

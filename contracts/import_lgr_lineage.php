@@ -37,6 +37,43 @@ function norm_region(?string $r): string {
     return $r;
 }
 const CONFIRMED_SUCCESSORS = ['East Surrey Council (2027)', 'West Surrey Council (2027)'];
+// Areas whose government decision was WITHDRAWN (July 2026 decisions withdrawn
+// 29 Oct 2026; Norfolk/Suffolk withdrawn 7 Sep 2026) and now 'under review'.
+// reorg.php hides these. Includes Plymouth/Torbay expansions from the Devon decision.
+const WITHDRAWN_SUCCESSORS = [
+    'Central and Eastern Suffolk Council',
+    'Central Hertfordshire',
+    'Devon Coast and Countryside Council',
+    'East Kent Council',
+    'East Lancashire Council',
+    'East Norfolk Council',
+    'Eastern Hertfordshire',
+    'Exeter Council',
+    'Greater Norwich Council',
+    'Ipswich and South Suffolk Council',
+    'Leicester Council',
+    'Leicestershire and Rutland Council',
+    'Lincoln Council',
+    'Lincolnshire Council',
+    'Mid and South Kent Council',
+    'North Derbyshire Council',
+    'North Kent Council',
+    'North Lancashire Council',
+    'North Nottinghamshire Council',
+    'North Staffordshire Council',
+    'North West Hertfordshire',
+    'Plymouth City Council',
+    'South Derbyshire Council',
+    'South Lancashire Council',
+    'South Nottinghamshire Council',
+    'South Staffordshire Council',
+    'South West Hertfordshire',
+    'Torbay Council',
+    'West Kent Council',
+    'West Lancashire Council',
+    'West Norfolk Council',
+    'Western Suffolk Council',
+];
 
 /** Parse status + go-live year out of a provisional successor name. */
 function parse_status(string $name, bool $has_gss): array {
@@ -176,6 +213,7 @@ foreach ($merges as $m) {
     // Government-confirmed successors (Structural Changes Order made). The source
     // data doesn't flag this, so keep it here or a re-import reverts to 'proposed'.
     if ($status === 'proposed' && in_array($succ, CONFIRMED_SUCCESSORS, true)) $status = 'confirmed';
+    if (in_array($succ, WITHDRAWN_SUCCESSORS, true)) $status = 'withdrawn';
     $ins_lin->execute([$pred_lad, $pred, $succ_key[$succ], $succ, $status, $year]);
 }
 
