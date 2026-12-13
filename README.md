@@ -86,8 +86,8 @@ The importer fetches each active source in the catalogue and stores matched
 technology payments:
 
 ```bash
-php8.1 contracts/run_all_import.php            # import all active councils
-php8.1 contracts/run_all_import.php --dry-run  # list what would be imported
+php8.1 contracts/import_transparency.php                    # import every not-yet-imported source
+php8.1 contracts/import_transparency.php --council="Name"   # one council only
 ```
 
 Then build the summary tables that the dashboard reads from:

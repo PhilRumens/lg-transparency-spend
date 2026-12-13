@@ -1,4 +1,5 @@
 <?php
+if (PHP_SAPI !== 'cli') { http_response_code(403); exit; }
 /**
  * derive_products.php — Extract products from contract register entries
  * and map them to LGAM capabilities and business areas.

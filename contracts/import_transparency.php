@@ -46,6 +46,8 @@ if ($cli) {
     $_GET['shadow']  = $opts['shadow'] ?? '';
 } else {
     require_login();
+    // Force re-imports wipe a council's rows and are CLI-only (never-force list).
+    if (isset($_GET['force'])) { http_response_code(403); exit('Force re-import is CLI-only.'); }
     while (ob_get_level()) ob_end_clean();
     header('Content-Type: text/html; charset=utf-8');
     header('X-Accel-Buffering: no');

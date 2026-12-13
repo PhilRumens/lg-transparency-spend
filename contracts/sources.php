@@ -648,12 +648,6 @@ layout_head('Spend data sources');
         <?= $comp['have'] ?>/<?= $comp['total'] ?> periods covered<?php if (!$comp['complete'] && !empty($comp['missing'])): ?> <span title="Missing data: <?= htmlspecialchars(implode(', ', $comp['missing']), ENT_QUOTES) ?>" style="color:#594d00">⚠</span><?php endif; ?>
         <?php if ($c_imported > 0): ?>&nbsp;· <?= number_format($c_imported) ?> payments imported<?php endif; ?>
       </span>
-      <?php if ($is_admin): ?>
-      <a href="/contracts/import_transparency.php?council=<?= urlencode($council) ?>&force=1"
-         class="govuk-button govuk-button--secondary govuk-!-margin-bottom-0"
-         style="font-size:0.75rem;padding:2px 8px"
-         onclick="return confirm('Force re-import all data for <?= htmlspecialchars($council, ENT_QUOTES) ?>? This will clear and re-fetch all periods.')">Import</a>
-      <?php endif; ?>
       <?php if ($is_admin && $c_imported > 0): ?>
       <form method="post" action="/contracts/sources.php?type=<?= htmlspecialchars($type) ?>&council=<?= council_url_id($council, $council_lad) ?>" style="display:inline;margin:0"
             onsubmit="return confirm('Clear all imported data for <?= htmlspecialchars($council, ENT_QUOTES) ?>? This cannot be undone.')">
@@ -766,10 +760,6 @@ layout_head('Spend data sources');
             onclick="bulkToggle('<?= htmlspecialchars(council_url_id($council, $council_lad), ENT_QUOTES) ?>', 'enable')">Enable selected</button>
     <a href="javascript:void(0)" onclick="selectAll('<?= htmlspecialchars(council_url_id($council, $council_lad), ENT_QUOTES) ?>')" class="govuk-link" style="margin-left:4px">Select all</a>
     <a href="javascript:void(0)" onclick="selectNone('<?= htmlspecialchars(council_url_id($council, $council_lad), ENT_QUOTES) ?>')" class="govuk-link">None</a>
-    <button type="button"
-            class="govuk-button govuk-button--secondary govuk-!-margin-bottom-0"
-            style="font-size:0.8rem;padding:4px 10px;margin-left:8px"
-            onclick="importSelected('<?= htmlspecialchars(council_url_id($council, $council_lad), ENT_QUOTES) ?>', '<?= htmlspecialchars($council, ENT_QUOTES) ?>')">Import selected</button>
   </div>
   <?php endif; ?>
   <table class="govuk-table" style="font-size:0.875rem;margin-bottom:0">
@@ -1418,17 +1408,6 @@ function selectAll(council) {
 }
 function selectNone(council) {
   document.querySelectorAll('[data-council="' + council + '"]').forEach(cb => cb.checked = false);
-}
-function importSelected(council, councilName) {
-  const cbs = [...document.querySelectorAll('[data-council="' + council + '"]:checked')];
-  if (!cbs.length) { alert('No sources selected.'); return; }
-  const periods = cbs.map(cb => cb.dataset.period).filter(Boolean);
-  if (!periods.length) {
-    window.open('/contracts/import_transparency.php?council=' + encodeURIComponent(councilName) + '&force=1');
-    return;
-  }
-  if (periods.length > 1 && !confirm('Open ' + periods.length + ' import tabs for ' + councilName + '?')) return;
-  periods.forEach(p => window.open('/contracts/import_transparency.php?council=' + encodeURIComponent(councilName) + '&period=' + encodeURIComponent(p) + '&force=1'));
 }
 function bulkToggle(council, action) {
   const cbs = [...document.querySelectorAll('[data-council="' + council + '"]:checked')];

@@ -39,18 +39,6 @@ CREATE TABLE `ct_api_log` (
 ) ENGINE=InnoDB AUTO_INCREMENT=184 DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci
 ;
 
--- ============================ ct_blocked_councils ============================
-CREATE TABLE `ct_blocked_councils` (
-  `id` int(11) NOT NULL AUTO_INCREMENT,
-  `council_name` varchar(200) NOT NULL,
-  `reason` varchar(100) NOT NULL,
-  `notes` text DEFAULT NULL,
-  `checked_date` date DEFAULT NULL,
-  PRIMARY KEY (`id`),
-  KEY `idx_council` (`council_name`)
-) ENGINE=InnoDB AUTO_INCREMENT=2 DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci
-;
-
 -- ============================ ct_ca_config ============================
 CREATE TABLE `ct_ca_config` (
   `ca_name` varchar(100) NOT NULL,
