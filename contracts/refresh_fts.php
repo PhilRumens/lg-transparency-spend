@@ -13,8 +13,7 @@
  *   4. Re-runs LGAM classification and vendor matching on new records only.
  *   5. Saves a timestamp to ct_sync_state so you can see when it last ran.
  *
- * Usage: visit https://<your-host>/contracts/refresh_fts.php
- * Must be logged in. Takes 1-3 minutes depending on how much is new.
+ * Usage (CLI only): php8.2 contracts/refresh_fts.php Takes 1-3 minutes depending on how much is new.
  *
  * The Council Tenders API key is handled by the MCP proxy — no key needed
  * in this script. Calls go to https://tenders.run.cns.me/api/query
@@ -25,26 +24,12 @@ set_time_limit(0);
 ignore_user_abort(true);
 
 require_once __DIR__ . '/config.php';
-require_login();
-
-// Stream output to browser
-while (ob_get_level()) ob_end_clean();
-header('Content-Type: text/html; charset=utf-8');
-header('X-Accel-Buffering: no');
-echo '<html><head><style>
-  body { font-family: monospace; font-size: 13px; background: #1a1a1a; color: #d4d4d4; padding: 1.5rem; white-space: pre-wrap; }
-  .ok   { color: #4ec9b0 }
-  .err  { color: #f48771 }
-  .info { color: #9cdcfe }
-  .warn { color: #dcdcaa }
-  a     { color: #9cdcfe }
-</style></head><body>';
-echo str_pad('', 1024) . "\n";
-flush();
+// CLI only: it writes ct_contracts / ct_sync_state, so no web trigger.
+if (PHP_SAPI !== 'cli') { http_response_code(403); exit('CLI only: php8.2 contracts/refresh_fts.php'); }
 
 function out(string $msg, string $cls = 'info'): void {
-    echo '<span class="' . $cls . '">[' . date('H:i:s') . '] ' . htmlspecialchars($msg) . '</span>' . "\n";
-    ob_flush(); flush();
+    echo '[' . date('H:i:s') . '] ' . ($cls !== 'info' ? strtoupper($cls) . ': ' : '') . $msg . "\n";
+    flush();
 }
 
 // ── Config ────────────────────────────────────────────────────────────────
@@ -336,4 +321,4 @@ out("  LGAM classified      : {$classified}", 'ok');
 out("  Vendor links         : {$matched}", 'ok');
 out("═══════════════════════════════════════", 'ok');
 out("");
-out('Return to dashboard: <a href="/contracts/">contracts dashboard</a>');
+out('Done.', 'ok');
