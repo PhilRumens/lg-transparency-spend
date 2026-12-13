@@ -82,6 +82,12 @@ function match_supplier(string $raw): ?string {
     // Advisory" above (confirmed FP 2026-08-01). Matches 'financ' to catch
     // both "Financial" and "Finance Ltd"; no genuine Siemens tech name contains it.
     if (str_contains($lower, 'siemens financ')) return null;
+    // "Siemens plc Smart Infrastructure" / "Siemens Smart Infrastructure" is the
+    // energy/electrical/building-infrastructure arm (energy meter operator +
+    // data collection, electrical equipment, streetscene works) -- spend is
+    // booked to Electricity/Gas/Utilities/Capital, NOT IT. Same class as Stark
+    // (meter operator). Ruled 2026-12-13.
+    if (str_contains($lower, 'smart infrastructure') && str_contains($lower, 'siemens')) return null;
     // "Social Care Network Solutions Ltd" / "Care Network Solutions Ltd" is a
     // learning-disabilities / residential / adult-wellbeing social-care provider
     // (Herefordshire "All Ages Commissioning" £2.2k, York £2.09M) that collides
