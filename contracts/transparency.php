@@ -36,6 +36,11 @@ $pdo->exec("
 ");
 
 $section   = $_GET['section']   ?? 'overview';
+// Validation tab removed 2026-12-13: send old bookmarks to the overview.
+if ($section === 'validation') {
+    header('Location: ?section=overview', true, 301);
+    exit;
+}
 $council   = $_GET['council']   ?? '';
 // Council links use the ONS lad_code where one exists (stable, no urlencoding
 // needed) rather than the free-text council name. Resolve it back to the name
@@ -723,7 +728,6 @@ th.sort-asc .sort-icon, th.sort-desc .sort-icon { opacity:1; color:#1d70b8; }
   <a href="?section=overview"    class="<?= $section==='overview'    ? 'active' : '' ?>">LA overview</a>
   <a href="?section=sa_overview" class="<?= $section==='sa_overview' ? 'active' : '' ?>">SA overview</a>
   <a href="?section=suppliers"   class="<?= $section==='suppliers'   ? 'active' : '' ?>">Supplier payments</a>
-  <a href="?section=validation"  class="<?= $section==='validation'  ? 'active' : '' ?>">Validation</a>
   <a href="/contracts/sources.php" class="<?= basename($_SERVER['PHP_SELF'])==='sources.php' ? 'active' : '' ?>">Data sources</a>
 </nav>
 
@@ -1491,134 +1495,6 @@ th.sort-asc .sort-icon, th.sort-desc .sort-icon { opacity:1; color:#1d70b8; }
   </nav>
   <?php endif; ?>
 
-  <?php endif; ?>
-
-<?php elseif ($section === 'validation'): ?>
-<?php
-  // ── Validation summary ───────────────────────────────────────────────────
-  $val_stats = $pdo->query("
-      SELECT validation_status, COUNT(*) as cnt
-      FROM ct_transparency_spend
-      WHERE validation_status IS NOT NULL
-      GROUP BY validation_status
-  ")->fetchAll(PDO::FETCH_KEY_PAIR);
-  $val_total = array_sum($val_stats);
-
-  $val_page     = max(1, (int)($_GET['val_page'] ?? 1));
-  $val_per_page = 50;
-  $val_offset   = ($val_page - 1) * $val_per_page;
-  $val_filter   = $_GET['val_status'] ?? '';
-
-  $val_where  = ['validation_status IS NOT NULL'];
-  $val_params = [];
-  if (in_array($val_filter, ['valid','invalid','uncertain'])) {
-      $val_where[]  = 'validation_status = :val_status';
-      $val_params[':val_status'] = $val_filter;
-  }
-  $val_whereSQL = implode(' AND ', $val_where);
-
-  $val_count_stmt = $pdo->prepare("SELECT COUNT(*) FROM ct_transparency_spend WHERE $val_whereSQL");
-  $val_count_stmt->execute($val_params);
-  $val_filtered_total = (int)$val_count_stmt->fetchColumn();
-  $val_pages = max(1, (int)ceil($val_filtered_total / $val_per_page));
-
-  $val_rows_stmt = $pdo->prepare("
-      SELECT t.id, t.council, t.supplier_canon, t.service, t.amount, t.paid_date,
-             t.validation_status, t.validation_notes, t.validated_at
-      FROM ct_transparency_spend t
-      WHERE $val_whereSQL
-      ORDER BY t.validated_at DESC
-      LIMIT $val_per_page OFFSET $val_offset
-  ");
-  $val_rows_stmt->execute($val_params);
-  $val_rows = $val_rows_stmt->fetchAll();
-?>
-
-  <div style="display:flex;gap:16px;flex-wrap:wrap;margin-bottom:20px">
-    <?php foreach (['valid'=>['#00703c','✓ Valid'],'uncertain'=>['#505a5f','? Uncertain'],'invalid'=>['#d4351c','✗ Invalid']] as $s=>[$col,$label]): ?>
-    <div style="border:1px solid #b1b4b6;border-left:4px solid <?= $col ?>;padding:12px 18px;border-radius:3px;min-width:120px">
-      <div style="font-size:1.5rem;font-weight:bold;color:<?= $col ?>"><?= number_format($val_stats[$s] ?? 0) ?></div>
-      <div style="font-size:0.875rem;color:#505a5f"><?= $label ?></div>
-    </div>
-    <?php endforeach; ?>
-    <div style="border:1px solid #b1b4b6;padding:12px 18px;border-radius:3px;min-width:120px">
-      <div style="font-size:1.5rem;font-weight:bold"><?= number_format($val_total) ?></div>
-      <div style="font-size:0.875rem;color:#505a5f">Total validated</div>
-    </div>
-  </div>
-
-  <form method="get" style="margin-bottom:16px;display:flex;gap:12px;align-items:flex-end">
-    <input type="hidden" name="section" value="validation">
-    <div class="govuk-form-group govuk-!-margin-bottom-0">
-      <label class="govuk-label govuk-!-font-size-16">Status</label>
-      <select class="govuk-select" name="val_status" onchange="this.form.submit()">
-        <option value="">All</option>
-        <?php foreach (['valid','uncertain','invalid'] as $s): ?>
-          <option value="<?= $s ?>"<?= $val_filter===$s?' selected':'' ?>><?= ucfirst($s) ?></option>
-        <?php endforeach; ?>
-      </select>
-    </div>
-    <?php if ($val_filter): ?>
-      <a href="?section=validation" class="govuk-link" style="align-self:center">Clear</a>
-    <?php endif; ?>
-  </form>
-
-  <?php if ($val_rows): ?>
-  <table class="govuk-table" style="font-size:0.875rem">
-    <thead class="govuk-table__head">
-      <tr class="govuk-table__row">
-        <th class="govuk-table__header">Supplier</th>
-        <th class="govuk-table__header">Council</th>
-        <th class="govuk-table__header">Service</th>
-        <th class="govuk-table__header govuk-table__header--numeric">Amount</th>
-        <th class="govuk-table__header">Date</th>
-        <th class="govuk-table__header">Status</th>
-        <th class="govuk-table__header">Notes</th>
-      </tr>
-    </thead>
-    <tbody class="govuk-table__body">
-      <?php foreach ($val_rows as $vr):
-        $vc = $vr['validation_status'] === 'valid' ? '#00703c' : ($vr['validation_status'] === 'invalid' ? '#d4351c' : '#505a5f');
-        $vi = $vr['validation_status'] === 'valid' ? '✓'       : ($vr['validation_status'] === 'invalid' ? '✗'       : '?');
-        $txn_link = '?section=suppliers&supplier=' . urlencode($vr['supplier_canon']) . '&tab=transactions';
-      ?>
-      <tr class="govuk-table__row">
-        <td class="govuk-table__cell">
-          <a href="<?= htmlspecialchars($txn_link) ?>" class="govuk-link"><?= htmlspecialchars($vr['supplier_canon']) ?></a>
-        </td>
-        <td class="govuk-table__cell"><?= htmlspecialchars($vr['council']) ?></td>
-        <td class="govuk-table__cell" style="font-size:0.8rem"><?= htmlspecialchars(mb_strimwidth($vr['service'] ?? '', 0, 40, '…')) ?></td>
-        <td class="govuk-table__cell govuk-table__cell--numeric"><?= fmt_value($vr['amount']) ?></td>
-        <td class="govuk-table__cell" style="white-space:nowrap"><?= htmlspecialchars($vr['paid_date'] ?? '') ?></td>
-        <td class="govuk-table__cell" style="color:<?= $vc ?>;font-weight:bold"><?= $vi ?> <?= htmlspecialchars($vr['validation_status']) ?></td>
-        <td class="govuk-table__cell" style="font-size:0.75rem;color:#505a5f;word-break:break-word;max-width:600px"><?= htmlspecialchars($vr["validation_notes"] ?? "") ?></td>
-      </tr>
-      <?php endforeach; ?>
-    </tbody>
-  </table>
-  <?php if ($val_pages > 1): ?>
-  <nav class="govuk-pagination" role="navigation">
-    <?php if ($val_page > 1): ?>
-    <div class="govuk-pagination__prev">
-      <a class="govuk-link govuk-pagination__link" href="?section=validation&val_status=<?= urlencode($val_filter) ?>&val_page=<?= $val_page-1 ?>">Previous</a>
-    </div>
-    <?php endif; ?>
-    <ul class="govuk-pagination__list">
-      <?php for ($p = max(1,$val_page-2); $p <= min($val_pages,$val_page+2); $p++): ?>
-      <li class="govuk-pagination__item<?= $p===$val_page?' govuk-pagination__item--current':'' ?>">
-        <a class="govuk-link govuk-pagination__link" href="?section=validation&val_status=<?= urlencode($val_filter) ?>&val_page=<?= $p ?>"><?= $p ?></a>
-      </li>
-      <?php endfor; ?>
-    </ul>
-    <?php if ($val_page < $val_pages): ?>
-    <div class="govuk-pagination__next">
-      <a class="govuk-link govuk-pagination__link" href="?section=validation&val_status=<?= urlencode($val_filter) ?>&val_page=<?= $val_page+1 ?>">Next</a>
-    </div>
-    <?php endif; ?>
-  </nav>
-  <?php endif; ?>
-  <?php else: ?>
-  <p class="govuk-body-s govuk-!-colour-secondary">No validated records yet. Run <code>php validate_spend_sample.php --council='Council Name'</code> to begin.</p>
   <?php endif; ?>
 
 <?php elseif ($section === 'councils'): ?>
