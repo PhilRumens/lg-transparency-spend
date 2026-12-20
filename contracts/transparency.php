@@ -274,6 +274,9 @@ usort($council_totals, function ($a, $b) use ($council_sort) {
     }
 });
 
+// councils_shown drops the internal Adur/Worthing joint entity, which is not a council.
+// total_row.councils keeps it: the coverage % below has it in both numerator and denominator.
+$_joint_list = implode(",", array_map([$pdo, "quote"], joint_council_names() ?: [""]));
 // total_row only needs the join when filtering by council type/region/CA —
 // those live on ct_council_config and can't be resolved without it. The
 // common case (no such filter) skips the join entirely.
@@ -282,6 +285,7 @@ if ($cc_where) {
         SELECT COUNT(*) AS payments,
                COUNT(DISTINCT ct.supplier_canon) AS suppliers,
                COUNT(DISTINCT ct.council) AS councils,
+               COUNT(DISTINCT CASE WHEN ct.council NOT IN ({$_joint_list}) THEN ct.council END) AS councils_shown,
                SUM(ct.amount) AS total
         FROM ct_transparency_spend ct
         LEFT JOIN ct_council_config cc ON cc.council = ct.council
@@ -293,6 +297,7 @@ if ($cc_where) {
         SELECT COUNT(*) AS payments,
                COUNT(DISTINCT supplier_canon) AS suppliers,
                COUNT(DISTINCT council) AS councils,
+               COUNT(DISTINCT CASE WHEN council NOT IN ({$_joint_list}) THEN council END) AS councils_shown,
                SUM(amount) AS total
         FROM ct_transparency_spend
         WHERE {$spWhereSQL}
@@ -820,7 +825,7 @@ th.sort-asc .sort-icon, th.sort-desc .sort-icon { opacity:1; color:#1d70b8; }
         [fmt_value((float)$total_row['total']),    'Total tech payments',    'Actual invoiced amounts'],
         [number_format((int)$total_row['payments']),'Payment transactions',  'Across all councils'],
         [number_format((int)$total_row['suppliers']),'Tech suppliers',       'Named in spend data'],
-        [(int)$total_row['councils'],              'Councils',               ($coverage_pct !== null ? $coverage_pct . '% period coverage' : 'councils in the spend data')],
+        [(int)$total_row['councils_shown'],        'Councils',               ($coverage_pct !== null ? $coverage_pct . '% period coverage' : 'councils in the spend data')],
       ] as [$n,$l,$s]): ?>
       <div class="govuk-grid-column-one-quarter govuk-!-margin-bottom-4">
         <div class="ct-stat-card">
@@ -1915,6 +1920,38 @@ th.sort-asc .sort-icon, th.sort-desc .sort-icon { opacity:1; color:#1d70b8; }
 
 <?php endif; ?>
 
+
+<?php
+// Part-year and no-data councils, following the overview filters. DISPLAY-ONLY.
+// Unlike council.php, the figures on this page DO include part-year councils.
+if ($section === 'overview' && $year_selected === '') {
+    $inc_y = $fy_selected === '' ? 'all' : substr($fy_selected, 0, 4);
+    // A year still in progress is short for everyone, so list only finished years.
+    $inc_done = $inc_y !== 'all' && $date_to < date('Y-m-d');
+    $inc_stmt = $pdo->prepare("
+        SELECT cc.council, cc.lad_code, cc.council_type, cc.region, cc.combined_authority,
+               COALESCE(csf.total_spend, 0) AS total_spend, csf.months_covered
+        FROM ct_council_config cc
+        LEFT JOIN " . ($inc_y === 'all'
+            ? "(SELECT lad_code, total_spend, NULL AS months_covered FROM ct_council_summary) csf ON csf.lad_code = cc.lad_code"
+            : "ct_council_summary_fy csf ON csf.lad_code = cc.lad_code AND csf.fy_year = " . (int)$inc_y) . "
+        WHERE cc.lad_code IS NOT NULL AND cc.lad_code != '' AND cc.council_type != 'Strategic Authority'");
+    $inc_stmt->execute();
+    $inc_partial = $inc_empty = [];
+    foreach ($inc_stmt->fetchAll(PDO::FETCH_ASSOC) as $c) {
+        if ($ctype_selected  && $c['council_type'] !== $ctype_selected) continue;
+        if ($region_selected && $c['region'] !== $region_selected) continue;
+        if ($ca_selected     && $c['combined_authority'] !== $ca_selected) continue;
+        if (isset($nation_prefixes[$nation_effective]) && $c['lad_code'][0] !== $nation_prefixes[$nation_effective]) continue;
+        if ((float)$c['total_spend'] > 0) {
+            if ($inc_done && $c['months_covered'] !== null && (int)$c['months_covered'] < 12) $inc_partial[] = $c;
+        } elseif (is_no_data_council($c, $inc_y)) {
+            $inc_empty[] = $c;
+        }
+    }
+    echo incomplete_year_box($inc_partial, $inc_empty, $inc_y, $fy_options[$fy_selected], 'so their totals above are lower than a full year');
+}
+?>
 
 <div class="govuk-inset-text govuk-!-margin-top-6">
   <p class="govuk-body-s govuk-!-margin-bottom-0">

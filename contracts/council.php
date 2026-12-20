@@ -194,13 +194,17 @@ if (!preg_match('/^[A-Z]\d{8}$/', $lad_code)) {
         if ($c_page < $c_total_pages) echo '<div class="govuk-pagination__next"><a class="govuk-link govuk-pagination__link" href="?' . $qs_base . '&page=' . ($c_page+1) . '" rel="next"><span class="govuk-pagination__link-title">Next</span></a></div>';
         echo '</nav>';
     }
-    if ($partial_councils) {
-        echo '<div class="govuk-inset-text" style="margin-top:30px"><p class="govuk-body"><strong>Incomplete year</strong> &ndash; these councils have fewer than 12 months of data for ' . htmlspecialchars($fy_options[$fy] ?? $fy) . ', so are left out of the table and figures above:</p><ul class="govuk-list govuk-list--bullet">';
-        foreach ($partial_councils as $pc) {
-            echo '<li><a class="govuk-link" href="/contracts/council.php?id=' . urlencode($pc['lad_code']) . '&fy=' . urlencode($fy) . '">' . htmlspecialchars($pc['council']) . '</a> &ndash; ' . (int)$pc['months_covered'] . ' of 12 months</li>';
-        }
-        echo '</ul></div>';
-    }
+    // Part-year councils plus councils with no data at all for the year, in one list.
+    // DISPLAY-ONLY: these councils stay outside $visible_councils, so no count, total or
+    // pagination figure above can change. Follows the same filters as the table.
+    $empty_councils = array_values(array_filter($all_councils, function ($c) use ($fy, $region_filter, $ctype_filter, $search_q) {
+        if (!is_no_data_council($c, (string)$fy)) return false;
+        if ($ctype_filter && ($c['council_type'] ?? '') !== $ctype_filter) return false;
+        if ($search_q && !str_contains(strtolower($c['council'] . ' ' . ($c['council_type'] ?? '')), strtolower($search_q))) return false;
+        if ($region_filter === 'England') return ($c['lad_code'][0] ?? '') === 'E';
+        return !$region_filter || ($c['region'] ?? '') === $region_filter;
+    }));
+    echo incomplete_year_box($partial_councils, $empty_councils, (string)$fy, $fy_options[$fy] ?? $fy, 'so are left out of the table and figures above');
     layout_foot(true);
     exit;
 }

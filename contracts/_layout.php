@@ -305,3 +305,34 @@ function status_tag(string $status): string {
     $cls   = in_array($status, ['planned','planning']) ? 'planned' : $status;
     return '<span class="ct-tag ct-tag--' . htmlspecialchars($cls) . '">' . $label . '</span>';
 }
+
+// True for a real council with no spend data at all in the year being shown, so that
+// councils in the table + part-year councils + these = every UK council.
+function is_no_data_council(array $c, string $fy): bool {
+    if ((float)($c['total_spend'] ?? 0) > 0 || empty($c['lad_code'])) return false;
+    if (in_array($c['council_type'] ?? '', ['Strategic Authority', 'Unitary Authority (proposed)', 'Joint Committee'], true)) return false;
+    // Created 1 April 2023, so they have no 2022/23 to be missing.
+    return !($fy === '2022' && in_array($c['council'], ['Cumberland Council', 'North Yorkshire Council', 'Somerset Council', 'Westmorland and Furness Council'], true));
+}
+
+// Shared "Incomplete year" list (council.php, transparency.php). DISPLAY-ONLY.
+// $partials: rows with council, lad_code, months_covered. $empty: rows with council, lad_code
+// that pass is_no_data_council(). $fy: '2025' etc, or 'all'.
+// $effect: closing words saying how the page's own figures treat part-year councils.
+function incomplete_year_box(array $partials, array $empty, string $fy, string $fy_label, string $effect): string {
+    $items = [];
+    foreach ($empty as $c)    $items[$c['lad_code']] = [$c, $fy === 'all' ? 'no data' : '0 of 12 months'];
+    foreach ($partials as $c) $items[$c['lad_code']] = [$c, (int)$c['months_covered'] . ' of 12 months'];
+    if (!$items) return '';
+    uasort($items, fn($a, $b) => strcasecmp($a[0]['council'], $b[0]['council']));
+    $h = '<div class="govuk-inset-text" style="margin-top:30px"><p class="govuk-body">';
+    $h .= $partials
+        ? '<strong>Incomplete year</strong> &ndash; these councils have fewer than 12 months of data for ' . htmlspecialchars($fy_label) . ', ' . htmlspecialchars($effect) . ':'
+        : '<strong>No data</strong> &ndash; these councils are not in the figures above:';
+    $h .= '</p><ul class="govuk-list govuk-list--bullet">';
+    foreach ($items as [$c, $t]) {
+        $h .= '<li><a class="govuk-link" href="/contracts/council.php?id=' . urlencode($c['lad_code']) . '&amp;fy=' . urlencode($fy) . '">'
+            . htmlspecialchars($c['council']) . '</a> &ndash; ' . htmlspecialchars($t) . '</li>';
+    }
+    return $h . '</ul></div>';
+}
