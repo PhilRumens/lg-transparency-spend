@@ -88,17 +88,31 @@ if ($supplier_info) {
         $raw_total_payments = (int)($_nat_totals['p'] ?? 0);
         $raw_total_spend    = (float)($_nat_totals['s'] ?? 0);
     } else {
-        $all_suppliers = $pdo->query("
+        // All years: the same nation-aware table as the single years, summed, so the area filter works
+        // and the total matches council.php. council_count can't be summed (a council trading in several
+        // years would count more than once) and is too slow to count live, so show the highest single year.
+        $stmt = $pdo->prepare("
             SELECT s.company_number, s.company_name, s.canonical_name, s.sic_codes,
-                   COALESCE(ss.total_spend, 0) as total_spend,
-                   COALESCE(ss.council_count, 0) as council_count,
-                   COALESCE(ss.payment_count, 0) as payment_count,
+                   COALESCE(snf.total_spend, 0) as total_spend,
+                   COALESCE(snf.council_count, 0) as council_count,
+                   COALESCE(snf.payment_count, 0) as payment_count,
                    COALESCE(ss.contract_count, 0) as contract_count,
                    COALESCE(ss.contract_value, 0) as contract_value
             FROM ct_suppliers s
+            LEFT JOIN (SELECT canonical_name, SUM(total_spend) AS total_spend, SUM(payment_count) AS payment_count,
+                              MAX(council_count) AS council_count
+                       FROM ct_supplier_summary_nation_fy WHERE lad_prefix = ? GROUP BY canonical_name) snf
+                   ON snf.canonical_name = s.canonical_name
             LEFT JOIN ct_supplier_summary ss ON ss.canonical_name = s.canonical_name
-            ORDER BY ss.total_spend DESC
-        ")->fetchAll(PDO::FETCH_ASSOC);
+            ORDER BY snf.total_spend DESC
+        ");
+        $stmt->execute([$lad_prefix]);
+        $all_suppliers = $stmt->fetchAll(PDO::FETCH_ASSOC);
+        $totals_row = $pdo->prepare('SELECT SUM(payment_count) as p, SUM(total_spend) as s FROM ct_supplier_summary_nation_fy WHERE lad_prefix=?');
+        $totals_row->execute([$lad_prefix]);
+        $_nat_totals = $totals_row->fetch(PDO::FETCH_ASSOC);
+        $raw_total_payments = (int)($_nat_totals['p'] ?? 0);
+        $raw_total_spend    = (float)($_nat_totals['s'] ?? 0);
     }
 
     layout_head('Suppliers');
@@ -228,7 +242,26 @@ if ($supplier_info) {
         echo '<div class="govuk-grid-column-one-quarter govuk-!-margin-bottom-4"><div class="ct-stat-card"><div class="ct-stat-card__number">' . $n . '</div><div class="ct-stat-card__label">' . $l . '</div><div class="ct-stat-card__sub">' . $s . '</div></div></div>';
     }
     echo '</div>';
-    $qs_base = ($region_filter !== 'England' ? '&region=' . urlencode($region_filter) : '') . ($search_q ? '&q=' . urlencode($search_q) : '');
+    // council.php leaves part-year councils out of its totals; this page counts them, so say so.
+    if ($fy !== 'all' && !$search_q) {
+        $part_stmt = $pdo->prepare("
+            SELECT COUNT(*) AS n, SUM(csf.total_spend) AS s
+            FROM ct_council_summary_fy csf
+            JOIN ct_council_config cc ON cc.lad_code = csf.lad_code
+            WHERE csf.fy_year = ? AND csf.lad_code LIKE ? AND csf.total_spend > 0 AND csf.months_covered < 12
+              AND NOT (cc.council_type <=> 'Strategic Authority' AND cc.region IN ('Scotland','Wales','Northern Ireland'))
+        ");
+        $part_stmt->execute([(int)$fy, $lad_prefix . '%']);
+        $part = $part_stmt->fetch(PDO::FETCH_ASSOC);
+        if ((int)$part['n'] > 0) {
+            $part_s = (float)$part['s'];
+            $part_fmt = $part_s >= 1e6 ? '£' . number_format($part_s / 1e6, 1) . 'm' : '£' . number_format($part_s / 1e3, 0) . 'k';
+            $councils_qs = '?fy=' . urlencode($fy) . '&amp;region=' . urlencode($region_filter);
+            echo '<p class="govuk-body">Total spend includes ' . $part_fmt . ' from ' . (int)$part['n'] . ' ' . ((int)$part['n'] === 1 ? 'council' : 'councils')
+               . ' with part-year data, which the <a class="govuk-link" href="/contracts/council.php' . $councils_qs . '">Councils page</a> leaves out.</p>';
+        }
+    }
+    $qs_base = ($fy !== '2025' ? '&fy=' . urlencode($fy) : '') . ($region_filter !== 'England' ? '&region=' . urlencode($region_filter) : '') . ($search_q ? '&q=' . urlencode($search_q) : '');
     $sort_link = function($col, $label) use ($sort_col, $sort_dir, $qs_base) {
         $new_dir = ($sort_col === $col && $sort_dir === 'desc') ? 'asc' : 'desc';
         $arrow = $sort_col === $col ? ($sort_dir === 'desc' ? ' ▾' : ' ▴') : '';
@@ -237,7 +270,7 @@ if ($supplier_info) {
     echo '<table class="govuk-table"><thead class="govuk-table__head"><tr>';
     echo '<th class="govuk-table__header">' . $sort_link('name', 'Supplier') . '</th>';
     echo '<th class="govuk-table__header">Type</th>';
-    echo '<th class="govuk-table__header govuk-table__header--numeric">' . $sort_link('councils', 'Councils') . '</th>';
+    echo '<th class="govuk-table__header govuk-table__header--numeric">' . $sort_link('councils', $fy === 'all' ? 'Councils (most in one year)' : 'Councils') . '</th>';
     echo '<th class="govuk-table__header govuk-table__header--numeric">' . $sort_link('contracts', 'Contracts') . '</th>';
     echo '<th class="govuk-table__header govuk-table__header--numeric">' . $sort_link('spend', 'Payments') . '</th>';
     echo '</tr></thead><tbody class="govuk-table__body">';
