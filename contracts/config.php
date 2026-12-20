@@ -50,5 +50,26 @@ try {
 /** Return the shared PDO handle. */
 function db(): PDO { global $pdo; return $pdo; }
 
+/**
+ * Shared-service entities that publish one spend file for several councils:
+ * joint council name => [lad_code => share of spend attributed to it].
+ */
+define('JOINT_SPLITS', [
+    'Adur and Worthing Councils Joint' => [
+        'E07000223' => 0.5, // Adur District Council
+        'E07000229' => 0.5, // Worthing Borough Council
+    ],
+]);
+
+/** True if $council is a joint/shared-service entity (not a real council). */
+function is_joint_council(string $council): bool {
+    return isset(JOINT_SPLITS[$council]);
+}
+
+/** Joint entity names, for excluding them from lists and rankings. */
+function joint_council_names(): array {
+    return array_keys(JOINT_SPLITS);
+}
+
 // Session + authentication helpers.
 require_once __DIR__ . '/lib/auth.php';
