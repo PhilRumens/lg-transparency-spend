@@ -3789,6 +3789,10 @@ foreach ($sources as $source) {
                         if ($h2 === 'payment date') $col_d = $j;
                         if (str_contains($h2, 'amount') && $h2 !== 'sub amount') $col_a = $j;
                     }
+                    // "Sub Amount" is the line amount, net of VAT. "Invoice Amount" is the whole
+                    // invoice including VAT, repeated on every line, so prefer "Sub Amount".
+                    $sub = array_search('sub amount', $hdr, true);
+                    if ($sub !== false) $col_a = $sub;
                     break 2;
                 }
             }

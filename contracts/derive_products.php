@@ -474,7 +474,7 @@ $PRODUCTS = [
     ],
 
     // The key must match the canonical supplier name stored on the entries.
-    'Beam Notes (formerly Magic Notes)' => [
+    'Beam' => [
         'Magic Notes' => [
             'patterns' => ['magic.*notes', 'beam notes', 'beam.*magic', 'magic.*beam', 'ai.*note', 'note.*taking', 'transcription', 'summaris', 'summariz', 'assessment.*soft', 'assessment solution', 'recording tool', 'dictation', 'case management automation', 'caseworker', 'case note', 'casework.*automat', 'ai.*social care'],
             'exclude' => ['homeless', 'temporary accommodation', 'private rented', 'floating support', 'employment', 'refugee', 'housing.*support', 'housing first', 'settled housing', 'accommodation based', 'casework service', 'beam sla', 'beam casework', 'beam poc', 'beam housing', 'beam - ta', 'beam up ltd to support', 'housing assist', 'pathway', 'families from', 'ta support'],

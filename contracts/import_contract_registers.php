@@ -341,6 +341,8 @@ function parse_amount_cr(string $raw): ?float {
     // Strip common textual suffixes
     $raw = preg_replace('/\b(p\.?a\.?|per\s*annum|per\s*year)\b.*/i', '', $raw);
     $raw = str_replace(['£', '¬£', "\xC2\xA3"], '', $raw);
+    // Dots typed as thousand separators with pence on the end: "50.760.00" -> 50760.00
+    $raw = preg_replace_callback('/(?<![\d.,])\d{1,3}(?:\.\d{3})+\.\d{2}(?![\d.])/', fn($m) => str_replace('.', '', substr($m[0], 0, -3)) . substr($m[0], -3), $raw);
     // A value cell may contain PROSE around the figure, or even two figures
     // (e.g. Eastleigh's "£1,722,000 (including SDLT) + £900,000 works cost").
     // Grab the FIRST monetary token rather than concatenating every digit in
@@ -560,6 +562,8 @@ foreach ($registers as $reg) {
         }
     }
     $fw_nulled = 0;
+    $tech_seen = [];      // repeat rule: tech rows already counted in this register
+    $repeat_off = 0;
 
     for ($i = $skip; $i < count($rows); $i++) {
         $row = $rows[$i];
@@ -783,6 +787,15 @@ foreach ($registers as $reg) {
             }
         }
 
+        // ── Repeat rule ──
+        // The same contract listed twice in one register (same supplier, title, reference, value and
+        // start date) counts as tech once: first row keeps the flag, later repeats are stored as 0.
+        if ($is_tech && $ref !== null && $ref !== '' && $value !== null && $value > 0 && $start !== null) {
+            $rk = mb_strtolower($ref) . '|' . $cr_row_key($sup_stored, $title_stored, $value, $start);
+            if (isset($tech_seen[$rk])) { $is_tech = 0; $repeat_off++; }
+            else $tech_seen[$rk] = true;
+        }
+
         $insert->execute([
             ':council' => $council,
             ':supplier' => mb_strimwidth($supplier_raw, 0, 300),
@@ -802,6 +815,7 @@ foreach ($registers as $reg) {
         if ($is_tech) $tech_count++;
     }
 
+    if ($repeat_off) echo "  Repeats: $repeat_off repeated tech rows counted once\n";
     if ($fw_dedupe) echo "  Framework dedupe: " . count($fw_seen) . " framework groups, $fw_nulled repeated ceiling values set NULL\n";
 
     // Update last_fetched and last_count

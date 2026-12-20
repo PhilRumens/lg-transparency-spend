@@ -382,15 +382,41 @@ $reg_total = array_sum(array_map(fn($r) => (float)($r['value_amount'] ?? 0), $re
 
 // ── Contract notices (Contracts Finder / FTS) ───────────────────────────
 $con_stmt = $pdo->prepare("
-    SELECT buyer_name, buyer_lad_code, title, value_amount, published_date, source, stage
+    SELECT buyer_name, buyer_lad_code, title, value_amount, published_date, source, stage,
+           (LENGTH(supplier_names)-LENGTH(REPLACE(supplier_names,'|',''))) AS n_seps
     FROM ct_contracts
     WHERE supplier_names LIKE ?
     ORDER BY published_date DESC
     LIMIT 50
 ");
-$con_stmt->execute(['%' . $search_name . '%']);
+// Short canonical names can match unrelated suppliers: where the registered
+// company name starts with the canonical name and is longer, match on that instead.
+$con_term = $search_name;
+if (!empty($supplier_info['company_name'])) {
+    $cn = trim(preg_replace('/\\s+(limited|ltd\\.?|plc|llp)\\s*$/i', '', $supplier_info['company_name']));
+    if (strlen($cn) > strlen($search_name) && stripos($cn, $search_name) === 0) $con_term = $cn;
+}
+$con_stmt->execute(['%' . $con_term . '%']);
 $contracts = $con_stmt->fetchAll(PDO::FETCH_ASSOC);
-$contracts_total = array_sum(array_map(fn($c) => (float)($c['value_amount'] ?? 0), $contracts));
+// Many notices arrive without a LAD code: resolve it from the buyer name (unique normalised match only).
+$norm_buyer = function($n) {
+    $n = strtolower(str_replace('&', 'and', (string)$n));
+    $n = preg_replace('/\b(the|london borough of|royal borough of|city of|metropolitan|metro|borough|district|county|city|council|of)\b/', ' ', $n);
+    return trim(preg_replace('/[^a-z0-9]+/', ' ', $n));
+};
+if (array_filter($contracts, fn($c) => empty($c['buyer_lad_code']))) {
+    $by_norm = [];
+    foreach ($pdo->query("SELECT council, lad_code FROM ct_council_config")->fetchAll() as $cc) $by_norm[$norm_buyer($cc['council'])][$cc['lad_code']] = 1;
+    foreach ($contracts as &$c) {
+        if (empty($c['buyer_lad_code'])) {
+            $m = $by_norm[$norm_buyer($c['buyer_name'])] ?? [];
+            if (count($m) === 1) $c['buyer_lad_code'] = array_key_first($m);
+        }
+    }
+    unset($c);
+}
+// Multi-supplier frameworks (5+ suppliers) carry the whole framework value, not this supplier's share: list them but leave them out of the total.
+$contracts_total = array_sum(array_map(fn($c) => ((int)$c['n_seps'] >= 4) ? 0 : (float)($c['value_amount'] ?? 0), $contracts));
 $con_dates = array_filter(array_column($contracts, 'published_date'));
 $con_earliest = $con_dates ? min($con_dates) : null;
 $con_latest = $con_dates ? max($con_dates) : null;
@@ -713,7 +739,7 @@ if ($reg_councils) {
         <?php endif; ?>
       </td>
       <td class="govuk-table__cell" style="font-size:0.85rem"><?= htmlspecialchars(mb_substr($c['title'] ?? '', 0, 60)) ?><?= mb_strlen($c['title'] ?? '') > 60 ? '&hellip;' : '' ?></td>
-      <td class="govuk-table__cell govuk-table__cell--numeric"><?= $c['value_amount'] ? '£' . number_format((float)$c['value_amount'], 0) : '—' ?></td>
+      <td class="govuk-table__cell govuk-table__cell--numeric"><?= $c['value_amount'] ? '£' . number_format((float)$c['value_amount'], 0) : '—' ?><?= ((int)$c['n_seps'] >= 4 && $c['value_amount']) ? '<br><span style="font-size:0.7rem;color:#505a5f">multi-supplier framework total</span>' : '' ?></td>
       <td class="govuk-table__cell" style="font-size:0.8rem"><?= $c['published_date'] ?? '—' ?></td>
       <td class="govuk-table__cell"><span class="govuk-tag govuk-tag--grey" style="font-size:0.7rem"><?= htmlspecialchars($c['source']) ?></span></td>
     </tr>
