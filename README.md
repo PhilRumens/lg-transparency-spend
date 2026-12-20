@@ -110,8 +110,15 @@ import, product derivation, a regression harness and more).
 
 ## What counts as technology spend
 
-Print, postage, utilities, construction and outsourced services aren't counted as
-tech, even when the supplier also sells software.
+Technology spend is what councils pay for the technology they use to run their
+organisation and deliver services:
+
+- **Software:** licences, subscriptions, hosting and support
+- **Hardware:** computers, servers, printers and other devices
+- **Networks and telecoms:** broadband, phones and mobile
+- **IT services:** implementation, managed IT and technical support
+- **Technology in services:** such as telecare, CCTV, traffic systems, and parking
+  and payment platforms
 
 ## Licensing
 
