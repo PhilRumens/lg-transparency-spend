@@ -91,11 +91,39 @@ function strip_accents(string $s): string {
     return strtr($s, $map);
 }
 
+// Suppliers marked confirmed_invalid in ct_supplier_patterns, checked against the raw supplier name before
+// any pattern matching. Copy of is_blocked_raw_supplier() in lib/spend_import_lib.php: keep in sync.
+if (!function_exists('is_blocked_raw_supplier')) {
+function is_blocked_raw_supplier(string $raw): bool {
+    static $pats = null;
+    if ($pats === null) {
+        global $pdo;
+        $pats = $pdo->query("SELECT LOWER(pattern) p, match_type FROM ct_supplier_patterns
+                             WHERE confirmed_invalid=1 AND pattern REGEXP '^[a-z0-9 &.]+$'")->fetchAll(PDO::FETCH_NUM);
+    }
+    $lower = strtolower(trim($raw));
+    if (function_exists('strip_accents')) $lower = strip_accents($lower);
+    // Names allowed through the check below.
+    foreach (['premiertec', 'paybyphone', 'paypoint mobile', 'cdw ', 'pitney bowes software', 'quadient cxm'] as $ok) {
+        if (str_contains($lower, $ok)) return false;
+    }
+    foreach ($pats as [$p, $mt]) {
+        $hit = $mt === 'word_boundary'
+            ? preg_match('/\b' . preg_quote($p, '/') . '\b/', $lower) === 1
+            : str_contains($lower, $p);
+        if ($hit) return true;
+    }
+    return false;
+}
+}
+
 function match_supplier(string $raw): ?string {
     $lower = strip_accents(strtolower(trim($raw)));
     foreach (['county council','borough council','city council','district council','metropolitan borough','combined authority'] as $skip) {
         if (str_contains($lower, $skip)) return null;
     }
+    // Supplier exclusion.
+    if (is_blocked_raw_supplier($raw)) return null;
     if (str_contains($lower, 'capita')) {
         foreach (['pension solutions', 'pensions solutions', 'property', 'real estate', 'p and i ltd', 'translation', 'hartshead', 'resourcing', 'workforce management', 'watchdog', 'capita gas', 'gas safe register', 'tv licen'] as $non_it) {
             if (str_contains($lower, $non_it)) return null;
@@ -107,9 +135,11 @@ function match_supplier(string $raw): ?string {
     static $substring = null, $word_boundary = null;
     if ($substring === null) {
         global $pdo;
-        $rows = $pdo->query("SELECT pattern, canonical_name, match_type FROM ct_supplier_patterns ORDER BY id")->fetchAll(PDO::FETCH_ASSOC);
+        // Skip confirmed_invalid patterns, as lib/spend_import_lib.php does.
+        $rows = $pdo->query("SELECT pattern, canonical_name, match_type, confirmed_invalid FROM ct_supplier_patterns ORDER BY id")->fetchAll(PDO::FETCH_ASSOC);
         $substring = $word_boundary = [];
         foreach ($rows as $r) {
+            if ($r['confirmed_invalid']) continue;
             if ($r['match_type'] === 'word_boundary') $word_boundary[$r['pattern']] = $r['canonical_name'];
             else $substring[$r['pattern']] = $r['canonical_name'];
         }
@@ -293,6 +323,9 @@ function parse_pdf_table(string $raw, int $num_cols): array {
         if (preg_match('/^[£\-]/', $c) || preg_match('/^\d{4}$/', $c)) { $data_start = $i; break; }
         // CA name fragment
         if (str_contains($c, 'Combined County Authority') || str_contains($c, 'Combined Authority')) { $data_start = $i; break; }
+        // CPCA service-area code (e.g. "B060 - Passenger Transport") -- CPCA's
+        // first data column; its PDF has a title line + 10 split header cells.
+        if (preg_match('/^B\d{3} - /', $c)) { $data_start = $i; break; }
     }
 
     $header = array_slice($cells, 0, $data_start);
@@ -301,6 +334,62 @@ function parse_pdf_table(string $raw, int $num_cols): array {
     foreach (array_chunk($data, $num_cols) as $chunk) {
         if (count($chunk) === $num_cols) $rows[] = $chunk;
     }
+    return $rows;
+}
+
+// Cambridgeshire & Peterborough CA publishes some months as PDF only (8 cols:
+// Service Area, Purpose, Payment Date, Transaction No, Amount, Capital/Revenue,
+// Beneficiary, Merchant Category). mutool emits one cell per line, but a long
+// Beneficiary name wraps onto a second line (Oct-2024: "The Associaton of
+// Directors of" / "Environment") giving a 9-cell row, so fixed 8-cell
+// chunking (parse_pdf_table) drifts for every row after it. Instead anchor
+// each row on its "Bnnn - " service-area cell and rebuild the 8 cells:
+// [code, purpose..., date, txn, amount, Capital|Revenue, beneficiary..., merchant]
+// -- extra cells either side of the fixed middle are joined back into the
+// purpose / beneficiary. Returns [header_row, data_row, ...] like parse_pdf_table().
+function parse_pdf_table_cpca(string $raw): array {
+    $text = pdf_to_text($raw);
+    if ($text === null) { out("  PDF: mutool extraction failed", 'err'); return []; }
+
+    $cells = [];
+    foreach (explode("\n", str_replace("\f", "\n", $text)) as $line) {
+        $line = trim($line);
+        if ($line !== '') $cells[] = $line;
+    }
+    // Group cells into rows starting at each service-area code.
+    $groups = [];
+    foreach ($cells as $c) {
+        if (preg_match('/^B\d{3} - /', $c)) $groups[] = [$c];
+        elseif ($groups) $groups[count($groups) - 1][] = $c;
+        // cells before the first code = title + split header cells: dropped
+    }
+    $rows = [['Service Area', 'Purpose', 'Payment Date', 'Transaction No', 'Amount', 'Capital/Revenue', 'Beneficiary', 'Merchant Category']];
+    $bad = 0;
+    foreach ($groups as $g) {
+        $d = null;
+        foreach ($g as $i => $c) {
+            if ($i > 0 && preg_match('/^\d{2}\/\d{2}\/\d{4}$/', $c)) { $d = $i; break; }
+        }
+        // need: date, txn, amount, cap/rev, then >=2 tail cells
+        if ($d === null || $d < 2 || count($g) < $d + 6
+            || !preg_match('/^-?[\d,]+\.\d{2}$/', $g[$d + 2])
+            || !in_array($g[$d + 3], ['Capital', 'Revenue'], true)) {
+            $bad++;
+            out("  CPCA PDF: unparseable row skipped: " . implode(' | ', $g), 'warn');
+            continue;
+        }
+        $tail = array_slice($g, $d + 4);
+        $merchant = array_pop($tail);
+        if (count($tail) > 1) out("  CPCA PDF: wrapped beneficiary joined: " . implode(' ', $tail), 'info');
+        $rows[] = [
+            $g[0],
+            implode(' ', array_slice($g, 1, $d - 1)),
+            $g[$d], $g[$d + 1], $g[$d + 2], $g[$d + 3],
+            implode(' ', $tail),
+            $merchant,
+        ];
+    }
+    if ($bad) out("  CPCA PDF: {$bad} unparseable row(s) skipped", 'err');
     return $rows;
 }
 
@@ -692,15 +781,8 @@ function process_spend_row(array $row, int $col_s, int $col_a, int $col_d, int $
     $service = $col_v >= 0 ? mb_strimwidth(sanitise_str(array_key_exists($col_v, $row) ? (string)$row[$col_v] : null) ?? '', 0, 200, '…') : null;
 
     if (in_array($canon, ['Serco', 'AtkinsRealis', 'Version 1', 'Capita', 'Delt Shared Services'], true)) {
-        // West of England: col_service (index 2, "Service Area") holds the
-        // *organisational unit* that spent the money (e.g. "Capital Delivery
-        // (Capital)", "Transport Operations") -- it never contains an
-        // IT-relevance keyword, so every AtkinsRealis/Serco/etc row was
-        // silently failing this gate regardless of what the work actually
-        // was (e.g. a real "Website Design & Development" line item). The
-        // actual work description for this CA lives in column 1, "Summary
-        // of Purpose" -- check that too for this CA so genuinely IT-flavoured
-        // rows aren't dropped just because the wrong column was being read.
+        // West of England: col_service (index 2, "Service Area") holds the organisational unit. The
+        // work description is in column 1, "Summary of Purpose", so check that too.
         $svc_lower = strtolower($service ?? '');
         if (str_contains(strtolower($source['ca_name']), 'west of england') && array_key_exists(1, $row)) {
             $svc_lower .= ' ' . strtolower((string)$row[1]);
@@ -808,12 +890,14 @@ foreach ($sources as $source) {
     // structure rows; see that function's comment for layout details).
     $known_pdf_cols = [
         'east midlands' => 9,
+        // CPCA now uses parse_pdf_table_cpca() (row-anchored; wrapped cells)
     ];
     $is_pdf = strtolower($source['format']) === 'pdf';
     $pdf_num_cols = null;
     $is_glca_pdf   = $is_pdf && str_contains(strtolower($source['ca_name']), 'greater lincolnshire');
     $is_ynyca_pdf  = $is_pdf && str_contains(strtolower($source['ca_name']), 'york and north yorkshire');
-    if ($is_pdf && !$is_glca_pdf && !$is_ynyca_pdf) {
+    $is_cpca_pdf   = $is_pdf && str_contains(strtolower($source['ca_name']), 'cambridgeshire and peterborough');
+    if ($is_pdf && !$is_glca_pdf && !$is_ynyca_pdf && !$is_cpca_pdf) {
         foreach ($known_pdf_cols as $needle => $cols) {
             if (str_contains(strtolower($source['ca_name']), $needle)) { $pdf_num_cols = $cols; break; }
         }
@@ -845,6 +929,15 @@ foreach ($sources as $source) {
         unset($raw);
         if (count($rows) < 2) {
             out("  ✗ No rows parsed from YNYCA PDF (got " . count($rows) . ")", 'err');
+            continue;
+        }
+        $content = '';
+        $is_xlsx = false;
+    } elseif ($is_cpca_pdf) {
+        $rows = parse_pdf_table_cpca($raw);
+        unset($raw);
+        if (count($rows) < 2) {
+            out("  ✗ No rows parsed from CPCA PDF (got " . count($rows) . ")", 'err');
             continue;
         }
         $content = '';

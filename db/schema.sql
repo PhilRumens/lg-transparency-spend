@@ -126,6 +126,26 @@ CREATE TABLE `ct_contract_register_entries` (
 ) ENGINE=InnoDB AUTO_INCREMENT=458840 DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
 ;
 
+-- ============================ ct_register_overrides ============================
+CREATE TABLE `ct_register_overrides` (
+  `id` int(10) unsigned NOT NULL AUTO_INCREMENT,
+  `council` varchar(100) NOT NULL,
+  `supplier_raw` varchar(500) NOT NULL,
+  `title_key` varchar(500) DEFAULT NULL COMMENT 'lower-cased stored contract_title',
+  `value_amount` decimal(18,2) DEFAULT NULL,
+  `start_date` date DEFAULT NULL,
+  `row_key_sha1` char(40) NOT NULL COMMENT 'sha1(lower(supplier)|lower(title)|value 2dp|start) = importer value-guard key',
+  `forced_is_tech` tinyint(1) NOT NULL,
+  `reason` varchar(100) NOT NULL,
+  `notes` varchar(255) DEFAULT NULL,
+  `entry_id_at_ruling` int(10) unsigned DEFAULT NULL COMMENT 'ct_contract_register_entries.id when created (changes on re-import)',
+  `created_at` datetime NOT NULL DEFAULT current_timestamp(),
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uq_council_key` (`council`,`row_key_sha1`),
+  KEY `idx_reason` (`reason`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+;
+
 -- ============================ ct_contract_registers ============================
 CREATE TABLE `ct_contract_registers` (
   `id` int(10) unsigned NOT NULL AUTO_INCREMENT,

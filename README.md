@@ -108,6 +108,11 @@ import, product derivation, a regression harness and more).
 | Config/logic seed (sources, patterns, taxonomy) | Self-hosted source files or their URLs |
 | Vendored GOV.UK Frontend CSS | Secrets, credentials, user accounts |
 
+## What counts as technology spend
+
+Print, postage, utilities, construction and outsourced services aren't counted as
+tech, even when the supplier also sells software.
+
 ## Licensing
 
 - **Code** in this repository is released under the **MIT Licence** — see

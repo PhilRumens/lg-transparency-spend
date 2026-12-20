@@ -37,125 +37,74 @@ function strip_accents(string $s): string {
     return strtr($s, $map);
 }
 
+// Suppliers marked confirmed_invalid in ct_supplier_patterns, checked against the raw supplier name before
+// any pattern matching. Copies live in import_contract_registers.php and import_ca_transparency.php:
+// keep all three in sync.
+if (!function_exists('is_blocked_raw_supplier')) {
+function is_blocked_raw_supplier(string $raw): bool {
+    static $pats = null;
+    if ($pats === null) {
+        global $pdo;
+        $pats = $pdo->query("SELECT LOWER(pattern) p, match_type FROM ct_supplier_patterns
+                             WHERE confirmed_invalid=1 AND pattern REGEXP '^[a-z0-9 &.]+$'")->fetchAll(PDO::FETCH_NUM);
+    }
+    $lower = strtolower(trim($raw));
+    if (function_exists('strip_accents')) $lower = strip_accents($lower);
+    // Names allowed through the check below.
+    foreach (['premiertec', 'paybyphone', 'paypoint mobile', 'cdw ', 'pitney bowes software', 'quadient cxm'] as $ok) {
+        if (str_contains($lower, $ok)) return false;
+    }
+    foreach ($pats as [$p, $mt]) {
+        $hit = $mt === 'word_boundary'
+            ? preg_match('/\b' . preg_quote($p, '/') . '\b/', $lower) === 1
+            : str_contains($lower, $p);
+        if ($hit) return true;
+    }
+    return false;
+}
+}
+
 function match_supplier(string $raw): ?string {
     $lower = strip_accents(strtolower(trim($raw)));
     foreach (['county council','borough council','city council','district council','metropolitan borough'] as $skip) {
         if (str_contains($lower, $skip)) return null;
     }
-    // "Access UK Ltd T/A Adam" is Access UK Ltd's temporary-accommodation /
-    // housing-placement managed service ("Access Adam") - a completely
-    // different business line from The Access Group's software products
-    // despite the shared corporate name. Exclude it so it doesn't inflate
-    // "The Access Group" tech-spend totals (e.g. £122M/672 records at
-    // Haringey, ~80% of the council's apparent tech spend, average
-    // £181k/transaction - clearly temporary accommodation placements, not
-    // software).
+    // Supplier exclusion.
+    if (is_blocked_raw_supplier($raw)) return null;
+    // Supplier exclusion.
     if (str_contains($lower, 't/a adam') || str_contains($lower, 't/as adam')) return null;
-    // "Atos Medical" (ostomy/voice-prosthesis devices) is an unrelated company
-    // that collides with the Atos SE IT-services word-boundary match.
+    // Supplier exclusion.
     if (str_contains($lower, 'atos medical')) return null;
-    // "Atos Worldline Re Premier Inn" is a card-payment processor used to
-    // book temporary-accommodation hotel stays (Kensington and Chelsea
-    // records it under "TA & Housing Solutions"/"Temporary Accommodation &
-    // Resettlement") -- housing placement costs, not IT services, despite
-    // the "Atos" name collision (same pattern as "T/A Adam" above).
+    // Supplier exclusion.
     if (str_contains($lower, 'atos wordline') || str_contains($lower, 'atos worldline')) return null;
-    // "Teneo Financial Advisory Ltd/Limited" is the corporate restructuring /
-    // insolvency-administration arm of Teneo (booked under "Administrator
-    // Costs", "Directorate for Legal Services", "Care and Wellbeing" etc. at
-    // Peterborough £1.0M, Scottish Govt £2.6M, Cornwall, Leeds, Hull) -- a
-    // completely different business line from plain "Teneo Ltd"/"TENEO LIMITED"
-    // which is a genuine IT/telecoms supplier (Wandsworth "Application
-    // maintenance" £566k, Merton "IT-Telecomms", Wolverhampton "Digital and
-    // IT", Bracknell). The 'teneo' word-boundary pattern matches both, so
-    // exclude only the "Financial Advisory" variants (confirmed FP 2026-07-30).
+    // Supplier exclusion.
     if (str_contains($lower, 'teneo financial advisory')) return null;
-    // "Siemens Financial Services Ltd"/"Siemens Finance Ltd" (CH 00646166,
-    // SIC 64910 financial leasing) is Siemens' asset-finance arm -- it leases
-    // anything (vending machines, MFDs, vehicles, telecare kit) and the
-    // council spend is booked under Fleet/Leasing/Corporate Budgets/Schools
-    // DSG, NOT IT (~£15.4M across ~80 councils, e.g. Barnsley £5.37M "Corporate
-    // Budgets"). A completely different business line from the genuine Siemens
-    // tech companies sharing the brand -- Siemens plc, Siemens Mobility (Yunex
-    // traffic), Siemens Industry Software, Siemens Healthcare -- which the bare
-    // 'siemens' pattern (952) still matches. Same class as "Teneo Financial
-    // Advisory" above (confirmed FP 2026-08-01). Matches 'financ' to catch
-    // both "Financial" and "Finance Ltd"; no genuine Siemens tech name contains it.
+    // Supplier exclusion.
     if (str_contains($lower, 'siemens financ')) return null;
-    // "Siemens plc Smart Infrastructure" / "Siemens Smart Infrastructure" is the
-    // energy/electrical/building-infrastructure arm (energy meter operator +
-    // data collection, electrical equipment, streetscene works) -- spend is
-    // booked to Electricity/Gas/Utilities/Capital, NOT IT. Same class as Stark
-    // (meter operator). Ruled 2026-12-13.
+    // Supplier exclusion.
     if (str_contains($lower, 'smart infrastructure') && str_contains($lower, 'siemens')) return null;
-    // "Social Care Network Solutions Ltd" / "Care Network Solutions Ltd" is a
-    // learning-disabilities / residential / adult-wellbeing social-care provider
-    // (Herefordshire "All Ages Commissioning" £2.2k, York £2.09M) that collides
-    // with the bare word-boundary 'network solutions' pattern (1206 -> NETWORK
-    // SOLUTIONS INC, a US domain registrar). Pattern 1206 fires before the
-    // confirmed_invalid 'social care network solutions' pattern (1026) can, so
-    // null the care-provider variants here (FP confirmed batch-3 audit 2026-07-31).
+    // Supplier exclusion.
     if (str_contains($lower, 'social care network solutions')
         || str_contains($lower, 'care network solutions')) return null;
-    // "Gamma Network Solutions Ltd/Limited" (UK telephony/comms/IT, part of
-    // Gamma Communications) collides with the same bare word_boundary
-    // 'network solutions' pattern (1206 -> NETWORK SOLUTIONS INC, a US
-    // domain registrar), which fires before the specific substring pattern
-    // 220 ('gamma network solutions' -> Gamma) can. Redirect to canonical
-    // "Gamma" here so its spend aggregates onto the one Gamma supplier page
-    // instead of being mis-split under the US registrar (~600 rows/~2.65M
-    // nationally; canon-quality fix, spend is genuine tech either way -- 2026-08-02).
+    // Canonical supplier name.
     if (str_contains($lower, 'gamma network')) return 'Gamma';
-    // "Biogen (UK) Limited/Ltd" is a food/green-waste anaerobic-digestion
-    // disposal firm (Essex £1.61M Waste Disposal, Bexley £1.05M Neighbourhoods,
-    // Herts £1.01M Green Waste, + Ipswich/Leics/Epping), NOT tech. Collides with
-    // the bare substring pattern 1540 ('iogen' -> Iogen). A service-keyword
-    // exclusion would leak (Bexley/Ipswich/Leics label it Neighbourhoods/
-    // Environmental Services, no 'waste' token), so null on the supplier brand
-    // instead: nothing genuine-tech is named 'biogen' (Biogen Inc is US biotech
-    // pharma, never a council IT supplier). Leaves genuine 'iogen Ltd' (Chesterfield
-    // £6.6k) untouched -- it lacks the leading b (FP 2026-08-02).
+    // Supplier exclusion.
     if (str_contains($lower, 'biogen')) return null;
-    // "Tucker Tunstalls Ltd" / "Tucker and Tunstalls Limited" / "Tucker & Tunstalls Ltd"
-    // is a Yorkshire roofing and building contractor (roofing services, capital
-    // maintenance, school building works -- ~6.46M across 11 N England councils
-    // incl. Leeds 2.88M, Sheffield 1.81M, North Lincs 0.69M, Bradford,
-    // Calderdale, Hull, York, NELC, Barnsley, Rotherham). Collides with the bare
-    // substring pattern 340 ('tunstall' -> Tunstall Healthcare). Guard on
-    // 'tucker' + 'tunstall' co-occurrence: nothing genuine-tech is named
-    // 'Tucker Tunstalls' (confirmed FP 2026-08-03).
+    // Supplier exclusion.
     if (str_contains($lower, 'tucker') && str_contains($lower, 'tunstall')) return null;
-    // "Tunstall Nursery School" / "Tunstall Nursery EB00000113" is a state
-    // nursery school in Croydon (Schools Transfer Payment, Tuition Fees) and
-    // Sutton/Haringey -- grant/funding payments, not tech (~1.07M at 3 councils).
-    // Same 'tunstall' pattern collision (confirmed FP 2026-08-03).
+    // Supplier exclusion.
     if (str_contains($lower, 'tunstall nursery')) return null;
-    // "MHR Cleaning & Maintenance Services Ltd" (Brent) is a cleaning/facilities
-    // contractor -- NOT MHR International UK, the HR/payroll software firm that
-    // the bare pattern 568 ('mhr' -> MHR) matches genuinely at dozens of councils
-    // (Leeds £2.92M, Trafford £2.28M, East Riding £1.68M, Rochdale bare "MHR"
-    // £890k, Bracknell "MHR / Midland Software" etc). Bare 'mhr' cannot be
-    // tightened without losing those genuine bare-"MHR" instances, so null the
-    // lone cleaning-company collision here instead (confirmed FP 2026-08-16;
-    // national spread shows only Brent carries an 'mhr cleaning' variant, and
-    // "MHR Cleaning & Maintenance" is unambiguously a cleaner everywhere).
+    // Supplier exclusion.
+    if (str_contains($lower, 'okta care')) return null;
+    // Supplier exclusion. Copy in import_contract_registers.php.
+    if (str_contains($lower, 'thrive approach')) return null;
+    // Supplier exclusion.
+    if (str_contains($lower, 'diversionary') || str_contains($lower, 'diversion work')) return null;
+    // Supplier exclusion.
     if (str_contains($lower, 'mhr cleaning')) return null;
-    // "DASH Information Systems Limited" (Chelmsford) is its own genuine IT
-    // company; the substring pattern 811 ('ash information' -> Ash Information
-    // Systems) matches inside "dASH information systems" and mis-attributes DASH's
-    // spend onto Ash. Redirect to DASH's correct canon so the (genuinely tech)
-    // spend aggregates on the right supplier page rather than inflating Ash
-    // (canon-quality fix, value valid either way -- 2026-08-16).
+    // Canonical supplier name.
     if (str_contains($lower, 'dash information')) return 'DASH Information Systems';
-    // "Zoom" (bare pattern 661) is a collision magnet: genuine Zoom Video
-    // Communications ("zoom.us", "Zoom Video Communications Inc", "zoom.com",
-    // 13+ councils) shares the token with a raft of unrelated firms -- taxi/
-    // private-hire and minibus operators (Leicester "A Zoom Ltd" £3.28M Taxi
-    // Travel Expense; Blackburn "Zoom Private Hire & Minibuses Ltd" £407k),
-    // car/van hire, estate lettings, property management, print/photographic.
-    // Null the clearly non-tech variants ONLY; leave genuine video/telecoms
-    // and bare "ZOOM" (Hertfordshire £648k IT/software/telephone) alone.
-    // Guard fires only when a non-tech token co-occurs with zoom (FP 2026-08-01).
+    // Supplier name disambiguation.
     if (str_contains($lower, "zoom")) {
         foreach (["private hire", "minibus", "zoom cars", "zoom vans",
                   "estate letting", "property management", "digital print",
@@ -163,43 +112,21 @@ function match_supplier(string $raw): ?string {
             if (str_contains($lower, $z)) return null;
         }
     }
-    // "SCC" (bare pattern 523, canon "Specialist Computer Centres") is a
-    // collision magnet: genuine SCC/Specialist Computer Centres is ~£150M
-    // across 64 councils and self-identifies ("Specialist Computer Centres",
-    // "SCC PLC", "SCC (COMPQ)"), but the bare 3-letter token also matches a
-    // string of unrelated "SCC ..." bodies -- Surrey/county PENSION FUNDS,
-    // an AIR COMPRESSOR firm (Barnsley), Salford City COLLEGE, a PRIMARY
-    // SCHOOL, Sportscool coaching, and "SCC Agency t/a South Coast CARE"
-    // (Brighton). Null the clearly non-tech "SCC ..." variants ONLY; leave all
-    // genuine Specialist Computer Centres and bare "SCC"/"SCC PLC" alone.
-    // Guard fires only when a non-tech token co-occurs with scc (FP 2026-08-01).
+    // Supplier name disambiguation.
     if (str_contains($lower, "scc") && !str_contains($lower, "specialist computer")) {
         foreach (["pension", "county fund", "air compressor",
                   "college", "school", "counsell", "sportscool", "scc agency",
                   "south coast care", "highway",
-                  // Surrey CC school budget entries (SCC [school name] = Surrey County Council)
                   "business rate",
-                  // Surrey CC school budget entries (SCC [school name] = Surrey County Council)
                   "scc st ", "scc earlswood", "scc furzefield", "scc chobham",
                   "scc newdigate", "scc ewell", "scc chennestone", "scc wonersh",
                   "scc manorfield", "scc west byfleet", "scc reigate",
                   "scc st bartholomew", "scc st joseph", "scc st anne",
                   "scc st dunstan", "scc st cuthbert", "scc st martin",
                   "scc st peter", "scc st francis",
-                  // Vail Williams LLP holding SCC (Surrey CC) client money
                   "vail williams",
-                  // Newcastle internal ledger code 'SCC (COMPQ)' - service names are
-                  // council directorates (Place, City Ops, etc.), not tech (FP 2026-08-03)
                   "scc (compq)",
-                  // "SCC Chartered Accountants Ltd" is an accountancy firm, not
-                  // Specialist Computer Centres (Fermanagh & Omagh £7.1k/3 rows;
-                  // FP 2026-08-05)
                   "chartered accountant",
-                  // Internal-ledger / non-tech "SCC ..." variants collide with the
-                  // bare SCC token: Tandridge business rate (already above), Staffs
-                  // "Sundry BACS/CHEQUE", Newcastle "SCC (COMPQ)" (already above),
-                  // Surrey school budgets, pension/petty-cash/imprest/political-group
-                  // ledger accounts, registrars, etc. Generalised set (2026-08-16 SCC sweep).
                   "sundry", "petty cash", "imprest", "holding account",
                   "banking and income", "registration serv", "registrar",
                   "van permit", "vehicle crossover", "historic environment",
@@ -209,49 +136,31 @@ function match_supplier(string $raw): ?string {
                   "teaching centre", "active learning", "taxi", "cab company",
                   "scottish sensory", "sensory centre", "construction", "carpentry",
                   "salford",
-                  // Surrey CC school budget lines: "SCC <name> Primary/Infant/Junior/
-                  // Nursery/COE/Catholic/Academy ..." (often truncated "Sch"/"Scho").
                   "primary", "infant", "junior", "nursery", "catholic",
                   "coe", "academy"] as $s) {
             if (str_contains($lower, $s)) return null;
         }
     }
-    // Capita Group spans many unrelated business lines beyond IT services -
-    // pensions administration, property/facilities consultancy, recruitment,
-    // workforce management, gas safety inspections and TV licensing collection
-    // are not tech spend despite the shared "Capita" brand. Exclude these
-    // specific subsidiaries so they don't inflate "Capita" tech-spend totals
-    // (e.g. "Capita Pension Solutions Ltd" appearing as £910k/39 records of
-    // "OTHER DEBTOR PUBLIC COR" at Barking and Dagenham).
+    // Supplier exclusion.
     if (str_contains($lower, 'capita')) {
         foreach (['pension solutions', 'pensions solutions', 'property', 'real estate', 'p and i ltd', 'translation', 'hartshead', 'resourcing', 'workforce management', 'watchdog', 'capita gas', 'gas safe register', 'tv licen'] as $non_it) {
             if (str_contains($lower, $non_it)) return null;
         }
     }
-    // "Sky Access UK Limited" (height/scaffold-free access equipment),
-    // "Vector Rope Access UK Ltd" and other "[X] Rope Access" companies
-    // (industrial rope-access surveying/maintenance), and "Deaf Access Uk"
-    // (Leeds, a deaf accessibility/interpreting service under Libraries Arts
-    // & Heritage) all collide with the 'access uk' substring match for The
-    // Access Group software company -- in each case "Access UK"/"Access Uk"
-    // is the 2nd+ word of an unrelated trade name, not the start of the
-    // company name the way "Access UK Ltd"/"ACCESS UK LIMITED" itself is.
-    // Exclude these so they don't inflate "The Access Group" tech-spend
-    // totals (£104,802 + £40,643.73 + £2,940 + £2,840 across Tower Hamlets,
-    // Cornwall, Herefordshire and Leeds).
+    // Supplier exclusion.
     if (str_contains($lower, 'sky access') || str_contains($lower, 'rope access') || str_contains($lower, 'deaf access')) {
         return null;
     }
-    // "Heywood" (Aquila Heywood, a Civica social-care software brand) is too
-    // short/generic for substring matching - "heywood" collides with the
-    // town of Heywood (Rochdale) and many unrelated suppliers/people named
-    // Heywood (e.g. "HEYWOODS GRANGE" care home, "Heywood & Partners
-    // Surveyors", "HEYWOOD WILLIAMS COMPONENTS", "CAR 2000 HEYWOOD LLP",
-    // dozens of Heywood-based community groups at Rochdale). Require an
-    // exact (whole-string) match against the known legal-name variants.
+    // Exact match only.
     if (in_array($lower, ['heywood ltd', 'heywood limited', 'aquila heywood ltd', 'aquila heywood limited', 'aquila heywood'], true)) {
         return 'Heywood';
     }
+
+    // Supplier name disambiguation.
+    if (str_contains($lower, 'sharp business systems')) return null;
+    if (str_contains($lower, 'opus business systems')) return 'OPUS TELECOM';
+    if (str_contains($lower, 'core business systems')) return 'Core Business Systems';
+    if (str_contains($lower, 'snelling business systems')) return 'Snelling Business Systems';
 
     static $substring = null, $word_boundary = null, $invalid_patterns = null, $service_invalid_kw = null;
     if ($substring === null) {
@@ -284,6 +193,8 @@ function is_confirmed_invalid_supplier(string $canon): bool {
         $cache = $pdo->query("SELECT pattern FROM ct_supplier_patterns WHERE confirmed_invalid=1")->fetchAll(PDO::FETCH_COLUMN);
     }
     $lower = strtolower($canon);
+    // Names allowed through the check below.
+    if (in_array($lower, ['pitney bowes software', 'quadient cxm'], true)) return false;
     foreach ($cache as $pat) {
         if (str_contains($lower, strtolower($pat))) return true;
     }

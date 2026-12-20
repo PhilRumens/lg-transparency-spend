@@ -473,12 +473,7 @@ $PRODUCTS = [
         ],
     ],
 
-    // Supplier canon MUST match how rows are actually canonicalised (pattern
-    // 584 -> "Beam Notes (formerly Magic Notes)"); the bare "Beam Notes" key
-    // matched 0 entries. Title patterns identify the genuine AI note-taking
-    // product and deliberately AVOID the homelessness charity "Beam" (Beam Up
-    // Ltd trades under the same canon) — housing/employment/accommodation
-    // contracts must NOT link to this product.
+    // The key must match the canonical supplier name stored on the entries.
     'Beam Notes (formerly Magic Notes)' => [
         'Magic Notes' => [
             'patterns' => ['magic.*notes', 'beam notes', 'beam.*magic', 'magic.*beam', 'ai.*note', 'note.*taking', 'transcription', 'summaris', 'summariz', 'assessment.*soft', 'assessment solution', 'recording tool', 'dictation', 'case management automation', 'caseworker', 'case note', 'casework.*automat', 'ai.*social care'],
@@ -1319,9 +1314,7 @@ foreach ($PRODUCTS as $supplier => $products) {
         // Match entries to this product
         foreach ($entries as $entry) {
             $title = strtolower($entry['contract_title'] ?? '');
-            // Optional exclude patterns: skip titles that look like a different
-            // offering from the same canonical supplier (e.g. the homelessness
-            // charity "Beam" vs Beam Up Ltd's Magic Notes AI product).
+            // Optional exclude patterns: titles to skip for this supplier.
             $excluded = false;
             foreach (($def['exclude'] ?? []) as $ex) {
                 if (preg_match('/' . $ex . '/i', $title)) { $excluded = true; break; }

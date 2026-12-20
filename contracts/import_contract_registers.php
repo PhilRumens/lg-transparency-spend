@@ -18,25 +18,60 @@ $pdo = db();
 $pdo->exec("SET NAMES utf8mb4");
 
 // ── Load supplier patterns for tech matching ──────────────────────────────
-function match_supplier_cr(string $raw): ?string {
-    static $substring = null, $word_boundary = null;
+// Suppliers marked confirmed_invalid in ct_supplier_patterns, checked against the raw supplier name before
+// any pattern matching. Copy of is_blocked_raw_supplier() in lib/spend_import_lib.php: keep in sync.
+if (!function_exists('is_blocked_raw_supplier')) {
+function is_blocked_raw_supplier(string $raw): bool {
+    static $pats = null;
+    if ($pats === null) {
+        global $pdo;
+        $pats = $pdo->query("SELECT LOWER(pattern) p, match_type FROM ct_supplier_patterns
+                             WHERE confirmed_invalid=1 AND pattern REGEXP '^[a-z0-9 &.]+$'")->fetchAll(PDO::FETCH_NUM);
+    }
+    $lower = strtolower(trim($raw));
+    if (function_exists('strip_accents')) $lower = strip_accents($lower);
+    // Names allowed through the check below.
+    foreach (['premiertec', 'paybyphone', 'paypoint mobile', 'cdw ', 'pitney bowes software', 'quadient cxm'] as $ok) {
+        if (str_contains($lower, $ok)) return false;
+    }
+    foreach ($pats as [$p, $mt]) {
+        $hit = $mt === 'word_boundary'
+            ? preg_match('/\b' . preg_quote($p, '/') . '\b/', $lower) === 1
+            : str_contains($lower, $p);
+        if ($hit) return true;
+    }
+    return false;
+}
+}
+
+// $confirmed_valid (out) = the matched pattern's ct_supplier_patterns.confirmed_valid (confirmed tech).
+function match_supplier_cr(string $raw, ?bool &$confirmed_valid = null): ?string {
+    static $substring = null, $word_boundary = null, $valid = null;
+    $confirmed_valid = false;
     if ($substring === null) {
         global $pdo;
-        $rows = $pdo->query("SELECT pattern, canonical_name, match_type, confirmed_invalid FROM ct_supplier_patterns ORDER BY id")->fetchAll(PDO::FETCH_ASSOC);
-        $substring = $word_boundary = [];
+        $rows = $pdo->query("SELECT pattern, canonical_name, match_type, confirmed_valid, confirmed_invalid FROM ct_supplier_patterns ORDER BY id")->fetchAll(PDO::FETCH_ASSOC);
+        $substring = $word_boundary = $valid = [];
         foreach ($rows as $r) {
-            if ($r['confirmed_invalid']) continue; // national FP ruling (e.g. Constellia, Magnit) - never a tech match
+            if ($r['confirmed_invalid']) continue; // marked confirmed_invalid
             if ($r['match_type'] === 'word_boundary') $word_boundary[$r['pattern']] = $r['canonical_name'];
             else $substring[$r['pattern']] = $r['canonical_name'];
+            $valid[$r['match_type'] === 'word_boundary' ? 'w' : 's'][$r['pattern']] = (bool)$r['confirmed_valid'];
         }
     }
     $lower = strtolower(trim($raw));
     if ($lower === '' || $lower === 'redacted' || str_contains($lower, 'redacted')) return null;
+    // Supplier exclusion.
+    if (is_blocked_raw_supplier($raw)) return null;
+    // Supplier exclusion.
+    if (str_contains($lower, 'biogen')) return null;
+    // Supplier exclusion. Copy of the rule in lib/spend_import_lib.php.
+    if (str_contains($lower, 'thrive approach')) return null;
     foreach ($word_boundary as $pattern => $canon) {
-        if (preg_match('/\b' . $pattern . '\b/', $lower)) return $canon;
+        if (preg_match('/\b' . $pattern . '\b/', $lower)) { $confirmed_valid = $valid['w'][$pattern] ?? false; return $canon; }
     }
     foreach ($substring as $pattern => $canon) {
-        if (str_contains($lower, $pattern)) return $canon ?: null;
+        if (str_contains($lower, $pattern)) { $confirmed_valid = $canon ? ($valid['s'][$pattern] ?? false) : false; return $canon ?: null; }
     }
     return null;
 }
@@ -264,8 +299,31 @@ function parse_date_cr(string $raw): ?string {
         $d->modify('+' . (int)$raw . ' days');
         return $d->format('Y-m-d');
     }
+    // Unambiguous US m/d/Y (second part > 12, first <= 12, e.g. 4/29/2026): read as month/day.
+    // Without this, d/m/Y below would reject it (before 2026-10-07 it silently overflowed to 2028).
+    if (preg_match('#^(\d{1,2})/(\d{1,2})/(\d{4})$#', $raw, $m) && (int)$m[2] > 12 && (int)$m[1] <= 12
+        && checkdate((int)$m[1], (int)$m[2], (int)$m[3])) {
+        return sprintf('%04d-%02d-%02d', $m[3], $m[1], $m[2]);
+    }
+    // Day past the end of a real month (31/04/2025, 29/02/2023, 2025-06-31): clamp to that
+    // month's last day. These are typos for month-end, not garbage; 32+ days or month > 12 stay NULL.
+    $cy = $cm = $cd = 0;
+    if (preg_match('#^(\d{1,2})[/.-](\d{1,2})[/.-](\d{2}|\d{4})$#', $raw, $m)) {
+        [$cd, $cm, $cy] = [(int)$m[1], (int)$m[2], (int)$m[3]];
+        if ($cy < 100) $cy += 2000;
+    } elseif (preg_match('#^(\d{4})-(\d{2})-(\d{2})$#', $raw, $m)) {
+        [$cy, $cm, $cd] = [(int)$m[1], (int)$m[2], (int)$m[3]];
+    }
+    if ($cm >= 1 && $cm <= 12 && $cd >= 29 && $cd <= 31 && $cy >= 1900 && $cy <= 2100
+        && $cd > cal_days_in_month(CAL_GREGORIAN, $cm, $cy)) {
+        return sprintf('%04d-%02d-%02d', $cy, $cm, cal_days_in_month(CAL_GREGORIAN, $cm, $cy));
+    }
     foreach (['d/m/Y','d-m-Y','d.m.Y','Y-m-d\TH:i:s','Y-m-d H:i:s','Y-m-d','d/m/y','j/n/Y','d-M-y','d-M-Y','d M Y','d F Y','j F Y'] as $fmt) {
         $d = \DateTime::createFromFormat($fmt, $raw);
+        // createFromFormat silently overflows out-of-range parts (month 29 -> +2 years,
+        // 31 April -> 1 May) and only reports it as a warning; reject those parses.
+        $e = \DateTime::getLastErrors();
+        if ($e && ($e['warning_count'] > 0 || $e['error_count'] > 0)) continue;
         if ($d && (int)$d->format('Y') >= 1900 && (int)$d->format('Y') <= 2100) return $d->format('Y-m-d');
     }
     return null;
@@ -288,7 +346,15 @@ function parse_amount_cr(string $raw): ?float {
     // Grab the FIRST monetary token rather than concatenating every digit in
     // the string — the old str_replace(',') + strip-non-digits approach turned
     // that cell into 1,722,000,900,000 (£1.7 trillion).
-    if (preg_match('/-?\d{1,3}(?:,\d{3})+(?:\.\d+)?|-?\d+(?:\.\d+)?/', $raw, $m)) {
+    // Sloppy thousand separators: "144, 240" / "1,015, 455.13" (space after comma) and
+    // "2881,590.73" (leading group > 3 digits). Join ", ddd" first, and let the leading
+    // group be any length, otherwise the first-token match below stops at the comma
+    // (Cotswold/West Oxon: 2,881,590.73 -> 2881, 144,240 -> 144).
+    // Lookarounds so consecutive groups all join ("18, 065, 013"); also drop space
+    // thousand separators ("1 140 000,00" -> "1140000,00").
+    $raw = preg_replace('/(?<=\d),\s+(?=\d{3}(?!\d))/', ',', $raw);
+    $raw = preg_replace('/(?<=\d) (?=\d{3}(?!\d))/', '', $raw);
+    if (preg_match('/-?\d+(?:,\d{3})+(?:\.\d+)?|-?\d+(?:\.\d+)?/', $raw, $m)) {
         $num = str_replace(',', '', $m[0]);
     } else {
         return null;
@@ -436,11 +502,64 @@ foreach ($registers as $reg) {
         }
     }
 
+    // Value guard snapshot (2026-12-19, reviewed): remember each existing row's is_tech before the
+    // wipe, so guarded rows (see $value_guarded below) keep their reviewed flag instead of auto-flipping.
+    $cr_row_key = function (string $sup, ?string $ttl, $val, ?string $st): string {
+        return mb_strtolower($sup) . '|' . mb_strtolower((string)$ttl) . '|'
+            . ($val === null || $val === '' ? '' : number_format((float)$val, 2, '.', '')) . '|' . (string)$st;
+    };
+    $prior_tech = [];
+    $ps = $pdo->prepare("SELECT supplier, contract_title, value_amount, start_date, is_tech FROM ct_contract_register_entries WHERE council = ?");
+    $ps->execute([$council]);
+    foreach ($ps->fetchAll(PDO::FETCH_ASSOC) as $pr) {
+        $k = $cr_row_key($pr['supplier'], $pr['contract_title'], $pr['value_amount'], $pr['start_date']);
+        $prior_tech[$k] = min((int)$pr['is_tech'], $prior_tech[$k] ?? 1); // duplicate keys: 0 wins
+    }
+    $guard_review = 0;
+
+    // Manual overrides (ct_register_overrides, 2026-12-19, reviewed): manual settings that must survive
+    // this wipe-and-reinsert. Keyed on the SAME row key as the value guard (supplier|title|value|start,
+    // lower-cased) via sha1, scoped to the council. Applied LAST, after every rule below.
+    $overrides = [];
+    $os = $pdo->prepare("SELECT row_key_sha1, forced_is_tech, reason FROM ct_register_overrides WHERE council = ?");
+    $os->execute([$council]);
+    foreach ($os->fetchAll(PDO::FETCH_ASSOC) as $ov) {
+        $h = $ov['row_key_sha1'];
+        // duplicate keys cannot occur (UNIQUE council+key), but stay defensive: 0 wins
+        $overrides[$h] = isset($overrides[$h]) ? min($overrides[$h], (int)$ov['forced_is_tech']) : (int)$ov['forced_is_tech'];
+    }
+    $ovr_hit = [];   // sha1 => true (distinct overrides matched)
+    $ovr_changed = 0;
+
     // Clear existing entries for this council
     $pdo->prepare("DELETE FROM ct_contract_register_entries WHERE council = ?")->execute([$council]);
 
     $count = 0;
     $tech_count = 0;
+
+    // Essex County Council: framework agreements are listed one row per supplier, each
+    // repeating the WHOLE framework ceiling (e.g. Live at Home £1.5bn x 391 suppliers =
+    // £586bn; register total £914bn). Keep the ceiling once - on the first row of each
+    // group - and NULL the repeats. A group = same title+value+start+end on >= 5 rows with
+    // value >= £1M; smaller repeats may be genuine per-supplier amounts, left alone.
+    // Splitting the value across suppliers would invent figures, so we don't. (2026-10-07)
+    $fw_dedupe = str_contains(strtolower((string)$council), 'essex county council');
+    $fw_group_size = [];
+    $fw_seen = [];
+    $fw_key = function ($row) use ($col_t, $col_v, $col_start, $col_end) {
+        $v = $col_v >= 0 ? parse_amount_cr((string)($row[$col_v] ?? '')) : null;
+        if ($v === null || $v < 1000000) return null;
+        return strtolower(trim((string)($col_t >= 0 ? ($row[$col_t] ?? '') : ''))) . '|' . $v . '|'
+            . ($col_start >= 0 ? parse_date_cr((string)($row[$col_start] ?? '')) : '') . '|'
+            . ($col_end >= 0 ? parse_date_cr((string)($row[$col_end] ?? '')) : '');
+    };
+    if ($fw_dedupe) {
+        for ($i = $skip; $i < count($rows); $i++) {
+            $k = $fw_key($rows[$i]);
+            if ($k !== null) $fw_group_size[$k] = ($fw_group_size[$k] ?? 0) + 1;
+        }
+    }
+    $fw_nulled = 0;
 
     for ($i = $skip; $i < count($rows); $i++) {
         $row = $rows[$i];
@@ -480,17 +599,36 @@ foreach ($registers as $reg) {
             $est = parse_amount_cr((string)($row[6] ?? ''));
             if ($est !== null && $est > 0) $value = $est;
         }
+        if ($fw_dedupe) {
+            $k = $fw_key($row);
+            if ($k !== null && ($fw_group_size[$k] ?? 0) >= 5) {
+                if (isset($fw_seen[$k])) { $value = null; $fw_nulled++; }
+                else $fw_seen[$k] = true;
+            }
+        }
         $start = $col_start >= 0 ? parse_date_cr((string)($row[$col_start] ?? '')) : null;
         $end = $col_end >= 0 ? parse_date_cr((string)($row[$col_end] ?? '')) : null;
         $dept = $col_d >= 0 ? trim((string)($row[$col_d] ?? '')) : null;
         $ref = $col_r >= 0 ? trim((string)($row[$col_r] ?? '')) : null;
         $tender = $col_tp >= 0 ? trim((string)($row[$col_tp] ?? '')) : null;
 
-        $canon = match_supplier_cr($supplier_raw);
+        $canon_valid = false;
+        $canon = match_supplier_cr($supplier_raw, $canon_valid);
         $is_tech = $canon !== null ? 1 : 0;
 
-        // Title-based negative filter: multi-sector suppliers (Serco, Capita, etc.)
-        // get flagged as tech by name alone, but the contract title reveals non-IT work.
+        // Canonical supplier name, by contract title.
+        if ($canon === null && $title && str_contains(strtolower($supplier_raw), 'pitney bowes')) {
+            $tl_pb = strtolower($title);
+            if (str_contains($tl_pb, 'software')) {
+                $pb_mailroom = false;
+                foreach (['franking', 'fold', 'insert', 'postage', 'mailing machine', 'letter opener'] as $kw) {
+                    if (str_contains($tl_pb, $kw)) { $pb_mailroom = true; break; }
+                }
+                if (!$pb_mailroom) { $canon = 'Pitney Bowes Software'; $is_tech = 1; }
+            }
+        }
+
+        // Title-based keyword filter.
         if ($is_tech && $title) {
             $title_lower = strtolower($title);
             $non_tech_keywords = [
@@ -514,20 +652,11 @@ foreach ($registers as $reg) {
                 'security guard', 'security services',
                 'background check', 'bulk print', 'print and post',
             ];
-            // Some negative keywords describe a physical service (repairs,
-            // maintenance) that is ALSO the subject of a software/IT system
-            // managing that service. When the title carries a strong software
-            // signal, these "system-vs-service" keywords must not zero a
-            // genuine software supplier (e.g. Aareon "Housing Repairs and
-            // Maintenance System", ROCC "housing repairs - uniclass", NEC
-            // "Housing repairs data and application solutions", TotalMobile
-            // "Asset Lifecycle Management"). Physical repair contractors
-            // (Mears, Wates, Morgan Sindall) have no software signal and stay
-            // excluded. The supplier still had to match a positive pattern to
-            // reach this point.
+            // Keywords that are ignored when the title carries a software signal.
             $ambiguous_system_kw = [
                 'housing repairs', 'responsive repairs', 'planned maintenance',
                 'highway maintenance',
+                'leisure management',
             ];
             $software_signal = [
                 'system', 'software', 'application', 'saas', 'platform',
@@ -535,6 +664,14 @@ foreach ($registers as $reg) {
                 'ict ', ' ict', 'i.t.', 'digital', 'database', 'mobile solution',
                 'asset lifecycle', 'asset management system', 'case management',
                 'uniclass', 'data and application', 'crm',
+            ];
+            // Keywords that are ignored for suppliers matched by a confirmed_valid pattern.
+            $confirmed_overridable_kw = [
+                'car park', 'parking management', 'parking meter',
+                'catering', 'school meals', 'insurance', 'legal services', 'construction', 'foster',
+                'homecare', 'domiciliary care', 'passenger transport', 'client transport',
+                'home to school', 'school transport', 'waste collection', 'highway maintenance',
+                'active travel', 'refurbishment', 'audit services', 'security services', 'leisure centre',
             ];
             $has_software_signal = false;
             foreach ($software_signal as $sig) {
@@ -545,26 +682,49 @@ foreach ($registers as $reg) {
                     if ($has_software_signal && in_array($kw, $ambiguous_system_kw, true)) {
                         continue; // software system for this service, not the service itself
                     }
+                    if ($kw === 'leisure management' && $canon_valid && str_contains($title_lower, 'solution')) {
+                        continue;
+                    }
+                    if ($canon_valid && in_array($kw, $confirmed_overridable_kw, true)) {
+                        continue;
+                    }
                     $is_tech = 0;
                     break;
                 }
             }
         }
 
-        // ── Engineering / infrastructure consultancy suppliers ─────────────────
-        // Firms like AtkinsRéalis (ex-SNC-Lavalin) match a tech pattern by name,
-        // but the overwhelming majority of their council work is civil/structural
-        // engineering, highways design, surveys, quantity surveying, feasibility
-        // and project management — not IT. Their titles rarely trip the keyword
-        // filter above ("Services", "Concept Design", "…Academy"), so a positive
-        // rule is needed: for these suppliers keep is_tech ONLY when the title
-        // carries an explicit software signal (a named system, software, platform
-        // or licence). Bare "application" is deliberately EXCLUDED because in
-        // council contracts it almost always means a planning-permission
-        // application, not an app (e.g. "planning application assessment").
+        // Title keywords that apply to every supplier.
+        if ($is_tech && $title) {
+            $tl_hard = strtolower($title);
+            foreach (['floor walker', 'passenger transport services', 'radio hire'] as $kw) {
+                if (str_contains($tl_hard, $kw)) { $is_tech = 0; break; }
+            }
+        }
+
+        // Supplier rule, by contract title. Mirrors the rule in import_transparency.php.
+        if ($is_tech && $canon === 'Civica UK') {
+            $raw_ces = strtolower($supplier_raw);
+            if (str_contains($raw_ces, 'election service')
+                || str_contains($raw_ces, 'civica election')
+                || str_contains($raw_ces, 'electoral reform')
+                || str_contains($raw_ces, 'civica electoral')
+                || (str_contains($raw_ces, 'civica') && str_contains($raw_ces, ' ers'))
+                || str_contains($raw_ces, 'civica - ers')) {
+                $tl_ces = strtolower((string)$title);
+                if (!preg_match('/software|system licen[cs]e|\bict maintenance|\bit maintenance'
+                    . '|licen[cs]|management system|case management|automated|household response|\bahr\b'
+                    . '|mobile device|digital|express systems|\bxpress\b/', $tl_ces)) {
+                    $is_tech = 0;
+                }
+            }
+        }
+
+        // Suppliers counted only when the contract title carries a software signal.
         if ($is_tech && $title) {
             $consultancy_canons = [
                 'AtkinsRealis',
+                'Liberata',
             ];
             if (in_array($canon, $consultancy_canons, true)) {
                 $tl = strtolower($title);
@@ -576,7 +736,50 @@ foreach ($registers as $reg) {
                 foreach ($consultancy_sw_signal as $sig) {
                     if (str_contains($tl, $sig)) { $has_sw = true; break; }
                 }
+                // Software title for this supplier.
+                if (!$has_sw && $canon === 'Liberata'
+                    && (str_contains($tl, 'analyse local') || preg_match('/\bal invoice\b/', $tl))) {
+                    $has_sw = true;
+                }
                 if (!$has_sw) $is_tech = 0;
+            }
+        }
+
+        // Supplier rule, by contract title.
+        if ($is_tech && $title && in_array($canon, ['Pitney Bowes Software', 'Quadient CXM'], true)) {
+            $tl = strtolower($title);
+            foreach (['franking', 'fold', 'insert', 'postage', 'mailing machine', 'letter opener'] as $kw) {
+                if (str_contains($tl, $kw)) { $is_tech = 0; break; }
+            }
+        }
+
+        // Value guard: a match worth more than £20M, or with a framework-style title, never sets is_tech
+        // automatically. The row keeps the flag it had before this import; new rows stay 0 and are printed
+        // for review.
+        $sup_stored = mb_strimwidth($supplier_raw, 0, 300);
+        $title_stored = $title ? mb_strimwidth($title, 0, 500) : null;
+        if ($is_tech) {
+            $value_guarded = ($value !== null && $value > 20000000)
+                || ($title && preg_match('/\b(framework|dps|dynamic purchasing|call[- ]?offs?|panel|ceiling)\b/i', $title));
+            if ($value_guarded) {
+                $pk = $cr_row_key($sup_stored, $title_stored, $value, $start);
+                if (array_key_exists($pk, $prior_tech)) {
+                    $is_tech = $prior_tech[$pk];
+                } else {
+                    $is_tech = 0;
+                    $guard_review++;
+                    echo "  REVIEW (value guard, held non-tech): $sup_stored | " . ($title_stored ?? '') . " | " . ($value ?? '') . "\n";
+                }
+            }
+        }
+
+        // ── Manual override (applied LAST, after every rule incl. the value guard) ──
+        if ($overrides) {
+            $oh = sha1($cr_row_key($sup_stored, $title_stored, $value, $start));
+            if (array_key_exists($oh, $overrides)) {
+                $ovr_hit[$oh] = true;
+                if ($is_tech !== $overrides[$oh]) $ovr_changed++;
+                $is_tech = $overrides[$oh];
             }
         }
 
@@ -599,11 +802,17 @@ foreach ($registers as $reg) {
         if ($is_tech) $tech_count++;
     }
 
+    if ($fw_dedupe) echo "  Framework dedupe: " . count($fw_seen) . " framework groups, $fw_nulled repeated ceiling values set NULL\n";
+
     // Update last_fetched and last_count
     $pdo->prepare("UPDATE ct_contract_registers SET last_fetched = NOW(), last_count = ? WHERE id = ?")
         ->execute([$count, $reg['id']]);
 
-    echo "  ✓ $count contracts imported ($tech_count tech)\n";
+    echo "  ✓ $count contracts imported ($tech_count tech)" . ($guard_review ? ", $guard_review new value-guarded rows held non-tech for review" : "") . "\n";
+    if ($overrides) {
+        echo "  Overrides: " . count($ovr_hit) . " of " . count($overrides) . " hit, $ovr_changed changed is_tech"
+            . (count($ovr_hit) < count($overrides) ? " (" . (count($overrides) - count($ovr_hit)) . " not matched -- row gone or key changed)" : "") . "\n";
+    }
     $total_imported += $count;
     $total_tech += $tech_count;
 }

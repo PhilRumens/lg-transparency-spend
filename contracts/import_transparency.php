@@ -444,6 +444,18 @@ function wd_resolve_date(string $voucher, string $rawdate, string $amountraw,
     return null;
 }
 
+// Councils whose spend files carry gross + VAT but no net column: lower-cased council
+// name => 0-based VAT column index subtracted from the amount (see process_spend_row).
+const SPEND_VAT_SUBTRACT_COL = [
+    'london borough of merton' => 6, // "Vat Amount"; col_amount 5 = "Gross Invoice Value" (2026-12-19)
+];
+
+// Monmouthshire periods whose NEXT month's file re-publishes this month's tail, so the
+// month-end carry (see the period filter in process_spend_row) must not apply there.
+// 2024-07: the Aug-2024 file carries 85 July-dated rows and every 1-2 Aug payment in
+// the July file (12 tech rows)
+const MONMOUTHSHIRE_NO_CARRY_PERIODS = ['2024-07'];
+
 function process_spend_row(array $row, int $col_s, int $col_a, int $col_d, int $col_v,
     int $col_cat, array $cat_filter, array $source, PDOStatement $insert, int &$tech_count): void
 {
@@ -463,33 +475,13 @@ function process_spend_row(array $row, int $col_s, int $col_a, int $col_d, int $
     $supplier_raw = sanitise_str(array_key_exists($col_s, $row) ? (string)$row[$col_s] : null);
     if (!$supplier_raw || strlen($supplier_raw) < 2) return;
 
-    // London Borough of Enfield: "ACCESS UK LIMITED" (exact spelling, not
-    // the separate, genuinely-small "ACCESS UK LTD" entries) is a recurring
-    // ~£3M/month payment-intermediary line for Adult Social Care/Housing
-    // placements routed through Access's care-commissioning platform, not
-    // software licensing -- £138.58M across 126 records averaging £1.1M
-    // each, flat every month from 2022-10 to 2026-03 (confirmed not tech
-    // spend, 2026-06-21). Scoped to Enfield only -- "Access UK Limited" is
-    // the genuine spelling used for plausible small-scale software spend
-    // at many other councils (Lewisham, Ealing, Brent, Hertfordshire, etc).
+    // Supplier exclusion.
     if (str_contains(strtolower($source['council']), 'enfield')
         && strtoupper(trim($supplier_raw)) === 'ACCESS UK LIMITED') {
         return;
     }
 
-    // Kent County Council: Cantium Business Solutions (CH 11242115, SIC
-    // 82110/82990 office admin/business support -- NOT software) is Kent's
-    // arms-length shared-services company. Most of its spend is outsourced
-    // commissioned services, building works, printing etc. booked under
-    // generic expense types ("Commissioned Service - Other" alone is ~£54M)
-    // -- NOT ICT. Only rows whose expense-type category (col_cat=9) names
-    // Computer/ICT are genuine IT; skip the rest. Previously a one-off DB
-    // script (kent_cantium_fp.php) that --force kept wiping -- baked into
-    // code here so it survives re-import (2026-08-01). Keeps ~£8.2M genuine
-    // IT, drops ~£58.5M non-ICT. Scoped to Cantium ONLY -- do NOT use a
-    // blanket category_filter: Telent's £14.83M ITS spend is booked under
-    // "Infrastructure"/"Private Contractors", not Computer/ICT, and would
-    // be wrongly dropped.
+    // Supplier rule, by expense category.
     if ($col_cat >= 0
         && str_contains(strtolower($source['council']), 'kent')
         && stripos($supplier_raw, 'cantium') !== false) {
@@ -500,23 +492,7 @@ function process_spend_row(array $row, int $col_s, int $col_a, int $col_d, int $
         }
     }
 
-    // Liverpool City Council miscodes several clearly non-tech suppliers into
-    // the "Computing" expense category (col_cat=2, category_filter) under IT
-    // Equipment / Software service lines, so the blanket category gate keeps
-    // them despite no genuine tech content. All four are Liverpool-only
-    // (confirmed no genuine tech spend at any other council, 2026-08-02):
-    //   MILLBROOK HEALTHCARE LTD - community equipment (wheelchairs/beds),
-    //     CH 00833987 SIC 86900 health (£5.39M/32 rows)
-    //   LIVITY LIFE LTD - mobility/medical equipment retailer, CH 13968621
-    //     SIC 47540/47741 (£3.10M/15 rows)
-    //   RIVERSIDE - housing association (£2.05M/16 rows); "Riverside" is a
-    //     collision-prone token (genuine "Riverside Education Ltd" tech spend
-    //     exists at Gloucestershire) so scope to Liverpool, not a global pattern
-    //   JGP RESOURCING LTD - recruitment agency, coded "Software (General)"
-    //     (£0.14M/4 rows)
-    // Previously DB-only validation_status='invalid' flags (FP audit 2026-07-31)
-    // that --force wiped and resurrected -- baked into code so they survive
-    // re-import (2026-08-02). Scoped to Liverpool ONLY.
+    // Supplier exclusion.
     if (str_contains(strtolower($source['council']), 'liverpool')
         && in_array(strtoupper(trim($supplier_raw)), [
             'MILLBROOK HEALTHCARE LTD', 'LIVITY LIFE LTD',
@@ -524,13 +500,13 @@ function process_spend_row(array $row, int $col_s, int $col_a, int $col_d, int $
         return;
     }
 
-    // MLCS3 Limited is a buildings construction/repair/maintenance contractor,
-    // NOT a tech supplier. It enters via category-filtered sources where a council
-    // coded its housing "Voids & Repairs"/HRA works under an IT/tech category.
-    // Confirmed FP 2026-09-10: 603 rows/GBP7.42M across 16 councils, zero genuine
-    // IT service lines (raw name reads "Works - Construction, Repair & Maintenance
-    // - Buildings"). Global exclusion so --force cannot resurrect it.
+    // Supplier exclusion.
     if (str_contains(strtolower($supplier_raw), "mlcs3")) {
+        return;
+    }
+
+    // Checked before both branches below.
+    if (is_blocked_raw_supplier($supplier_raw)) {
         return;
     }
 
@@ -541,13 +517,7 @@ function process_spend_row(array $row, int $col_s, int $col_a, int $col_d, int $
         if (!$canon) return;
     }
 
-    // High Peak Borough Council: all "RICOH UK LTD" spend is managed print /
-    // photocopier services booked under generic departmental service areas
-    // (Central Services, HRA) -- not IT. 224 records / ~£48k, avg ~£215/payment,
-    // no genuine IT lines. Previously a DB-only validation_status='invalid' fix
-    // that --force wiped and resurrected -- baked into code here so it survives
-    // re-import (2026-08-02). Scoped to High Peak ONLY -- Ricoh is genuine tech
-    // (print/scan software, managed services) at many other councils.
+    // Supplier exclusion.
     if ($canon === 'Ricoh'
         && str_contains(strtolower($source['council']), 'high peak')) {
         return;
@@ -571,10 +541,36 @@ function process_spend_row(array $row, int $col_s, int $col_a, int $col_d, int $
     $raw_amt    = preg_replace('/[^0-9.,\-]/', '', $amount_raw_str);
     $amount_str = preg_replace('/[^0-9.\-]/', '', str_replace(',', '', $raw_amt));
     $amount     = (float)$amount_str;
-    // Welsh Government amounts are negative debit entries; negate so the
-    // amount > 0 check below passes and the stored value is positive.
-    if (str_contains(strtolower($source['council']), 'welsh government') && $amount < 0) {
-        $amount = abs($amount);
+    // Welsh Government: the ledger export records PAYMENTS as negative debit
+    // entries and refunds / reversals / credit notes as POSITIVE. The old rule
+    // only abs()'d the negatives, so every refund was stored as a second
+    // payment (e.g. CDSM 2026-05 GBP147k payment + its reversal both counted).
+    // Negate EVERY WG amount so payments store positive and refunds store
+    // negative, netting like other councils' credits. Convention verified on
+    // every held WG file -- 2022.ods, 2023.ods, 2024.ods (archived), 2025.xlsx,
+    // 2026.xlsx, 2026-jan-sep.xlsx: each month sheet ~98% negative with a few
+    // dozen positive refunds (fixed 2026-12-19).
+    if (str_contains(strtolower($source['council']), 'welsh government')) {
+        $amount = -$amount;
+    }
+    // London Borough of Merton: every held file (merton_2022..2026*.csv) has
+    // "Gross Invoice Value" (col 5, the configured col_amount) and a separate
+    // "Vat Amount" column but NO net column. Store net = gross - VAT so Merton
+    // is ex-VAT like Salford/Warwick/Bolsover (2026-12-19, "compute net").
+    // Config hook: SPEND_VAT_SUBTRACT_COL maps a lower-cased council name to the
+    // 0-based VAT column index subtracted from the amount column -- add a council
+    // here only if its files have gross + VAT and no net. Guarded: VAT cell must
+    // be numeric, same sign as gross (or zero) and smaller in magnitude, else the
+    // amount is left as published.
+    $vat_col = SPEND_VAT_SUBTRACT_COL[strtolower($source['council'])] ?? null;
+    if ($vat_col !== null) {
+        $vat_str = preg_replace('/[^0-9.\-]/', '', str_replace(',', '', (string)($row[$vat_col] ?? '')));
+        if ($vat_str !== '' && is_numeric($vat_str)) {
+            $vat = (float)$vat_str;
+            if ($vat == 0.0 || (($vat > 0) === ($amount > 0) && abs($vat) < abs($amount))) {
+                $amount = round($amount - $vat, 2);
+            }
+        }
     }
     // Store negatives (credits, refunds, invoice reversals) so they net
     // against their matching positive in aggregation — previously they were
@@ -600,6 +596,24 @@ function process_spend_row(array $row, int $col_s, int $col_a, int $col_d, int $
                 && ($source['period'] ?? '') === '2025-01'
                 && str_contains(strtolower((string)$source['url']), 'wscc_spend_2024-25')) {
                 $date = '2025' . substr($date, 4);
+            }
+            // Surrey Heath Borough Council 2022-12: ~223 rows of the held xlsx
+            // (files/surreyheath/2022-12.xlsx) were saved by a US-locale Excel, so
+            // "09/12/2022" (9 Dec) became a real date cell 12 Sep 2022 (serial 44816)
+            // -- day and month swapped. The paid_date-in-period filter ('surrey')
+            // then dropped them all (~GBP 1.27M, ~GBP 61k tech: Dell, Geoxphere,
+            // Artifax, Softcat, 8x8...). Swap day/month back ONLY when the parsed
+            // date falls outside the period AND the swap lands inside it. Scoped to
+            // this council + period; text dd/mm/yyyy rows never reach this branch.
+            if ($date !== null
+                && ($source['period'] ?? '') === '2022-12'
+                && str_contains(strtolower($source['council']), 'surrey heath')
+                && substr($date, 0, 7) !== $source['period']) {
+                [$shy, $shm, $shd] = array_map('intval', explode('-', $date));
+                if ($shd <= 12 && checkdate($shd, $shm, $shy)
+                    && sprintf('%04d-%02d', $shy, $shd) === $source['period']) {
+                    $date = sprintf('%04d-%02d-%02d', $shy, $shd, $shm);
+                }
             }
         } elseif (str_contains(strtolower($source['council']), 'east sussex')
             && is_numeric($date_raw) && (float)$date_raw > 7000 && (float)$date_raw < 12000) {
@@ -649,6 +663,22 @@ function process_spend_row(array $row, int $col_s, int $col_a, int $col_d, int $
             // format loop tries j/n/Y (D/M/Y) before n/j/Y (M/D/Y), causing
             // month and day to be swapped for every row where day <= 12.
             $date = sprintf('%04d-%02d-%02d', (int)$tmdm[3], (int)$tmdm[1], (int)$tmdm[2]);
+        } elseif (str_contains(strtolower($source['council']), 'dartford') && $source['period'] >= '2026-05'
+            && preg_match('#^(\d{1,2})/(\d{1,2})/(\d{2}|\d{4})$#', trim($date_raw), $dfm)) {
+            // Dartford Borough Council: from the 2026-05 file onwards dates are
+            // US M/D/YYYY (zero-padded, e.g. "08/03/2026" = 3 Aug) or M/D/YY
+            // (e.g. "8/17/26"); the generic loop reads ambiguous ones as D/M.
+            // Scoped to periods >= 2026-05 -- earlier files are UK D/M/YYYY.
+            $dfy = (int)$dfm[3]; if ($dfy < 100) $dfy += 2000;
+            if (checkdate((int)$dfm[1], (int)$dfm[2], $dfy)) $date = sprintf('%04d-%02d-%02d', $dfy, (int)$dfm[1], (int)$dfm[2]);
+        } elseif (str_contains(strtolower($source['council']), 'melton') && $source['period'] >= '2026-06'
+            && preg_match('#^(\d{1,2})/(\d{1,2})/(\d{4})$#', trim($date_raw), $mlm)) {
+            // Melton Borough Council: "Invoice_Date" is US M/D/YYYY (mixed zero-padding,
+            // e.g. "6/25/2026", "06/11/2026" = 11 Jun); the generic loop reads every
+            // day<=12 date as D/M (month/day swapped). Earlier periods were corrected
+            // post-hoc in the DB (2026-08-15); scoped to periods >= 2026-06, every file
+            // from there verified uniformly M/D (no first component > 12) on 2026-12-19.
+            if (checkdate((int)$mlm[1], (int)$mlm[2], (int)$mlm[3])) $date = sprintf('%04d-%02d-%02d', (int)$mlm[3], (int)$mlm[1], (int)$mlm[2]);
         } elseif (str_contains(strtolower($source['council']), 'west devon')
             && preg_match('#^(\d{1,2})/(\d{1,2})/(\d{4})$#', trim($date_raw), $wddm)) {
             // West Devon: cumulative CSV mixing UK D/M/YYYY and US M/D/YYYY per
@@ -1266,7 +1296,32 @@ function process_spend_row(array $row, int $col_s, int $col_a, int $col_d, int $
         // Inv_Line_Goods_Amount col 3, NOT the invoice total col 4) -- do not
         // dedup. Same pattern as Carmarthenshire/Gwynedd above.
         || str_contains(strtolower($source["council"]), "ceredigion")) {
-        if ($date === null || substr($date, 0, 7) !== $source['period']) return;
+        if ($date === null || substr($date, 0, 7) !== $source['period']) {
+            // Monmouthshire County Council month-end carry (2026-12-19): on
+            // Payment Date (col 9) each monthly file also lists payments made in
+            // the first days of the NEXT month, and those lines are NOT repeated
+            // in the next month's file (86 tech rows / ~GBP191k). Keep a row paid 1-7 days
+            // after the period end in the period whose file it arrives in, unless
+            // another source sharing this file covers that month (the 2022-23
+            // annual / 2023 quarterly files) or the period is in
+            // MONMOUTHSHIRE_NO_CARRY_PERIODS (next file repeats the tail).
+            $carry = false;
+            if ($date !== null && str_contains(strtolower($source['council']), 'monmouthshire')
+                && !in_array($source['period'], MONMOUTHSHIRE_NO_CARRY_PERIODS, true)) {
+                $mon_end = date('Y-m-t', strtotime($source['period'] . '-01'));
+                if ($date > $mon_end && $date <= date('Y-m-d', strtotime($mon_end . ' +7 days'))) {
+                    static $mon_url_periods = null;
+                    if ($mon_url_periods === null) {
+                        $mon_url_periods = [];
+                        $mq = $GLOBALS['pdo']->prepare("SELECT url, period FROM ct_spend_sources WHERE council = ? AND active = 1");
+                        $mq->execute([$source['council']]);
+                        foreach ($mq->fetchAll(PDO::FETCH_ASSOC) as $mr) $mon_url_periods[$mr['url']][] = $mr['period'];
+                    }
+                    $carry = !in_array(substr($date, 0, 7), $mon_url_periods[$source['url']] ?? [], true);
+                }
+            }
+            if (!$carry) return;
+        }
     }
 
     // Havant Borough Council: from 2025-04 onward the council switched from
@@ -1294,7 +1349,7 @@ function process_spend_row(array $row, int $col_s, int $col_a, int $col_d, int $
     // month -- was never imported (single-month gap between 2026-02 and 2026-04).
     // The complete "April to March 2026.xlsx" now exists on legacy, but importing
     // it wholesale would duplicate the 11 months 9190 already holds AND clobber
-    // their FP surgery. Instead a dedicated 2026-03 source points at the complete
+    // their manual corrections. Instead a dedicated 2026-03 source points at the complete
     // file; keep ONLY its March rows here so the overlap months are dropped and no
     // --force can ever re-duplicate them. Scoped to period 2026-03 so 9190
     // (2025-04) and 18058 (2026-04) are unaffected.
@@ -1322,43 +1377,8 @@ function process_spend_row(array $row, int $col_s, int $col_a, int $col_d, int $
     // Skip rows excluded for a specific supplier+service combination
     if ($canon !== null && is_supplier_service_excluded($canon, $service, $category)) return;
 
-    // Serco and AtkinsRealis hold huge general outsourcing/engineering
-    // contracts with councils (Serco: waste, leisure, highways, children's
-    // services case management, "strategic partnership" back-office;
-    // AtkinsRealis: highways/flood-defence/planning engineering consultancy)
-    // — only a small fraction (if any) is genuinely IT/tech. Version 1 is a
-    // genuine ERP/IT company but also has a small tail of departmental
-    // recharge lines under non-IT cost centres. Capita holds huge back-office/
-    // customer-services BPO contracts at several councils (Barnet "One Barnet",
-    // Lambeth, Westminster, Sheffield's "transformation partnership", Kent,
-    // West Sussex, Birmingham, Devon etc.) recorded under generic department
-    // cost-centre labels ("Customer and Place", "Deputy Chief Executive's
-    // Department", "Business Information Services") rather than IT-specific
-    // ones — 89% of Capita's recorded total (£272M of £306M) carried no
-    // IT-relevant label. Delt Shared Services Ltd (Plymouth City Council's
-    // own wholly-owned ICT/digital company) follows the same pattern —
-    // 75% of its recorded total at Plymouth (£39.8M of £53.2M) sits under
-    // the generic "Other Agency & Contracted Services" category, dwarfing
-    // its clearly IT-coded lines (Computer Hardware/Software/Licensing/
-    // Maintenance, ~£2.5M combined) — confirmed not genuinely tech spend,
-    // 2026-06-21. Agilisys runs North Somerset's outsourced "Shared Services
-    // Partnership" (back-office, customer contact, business support, plus
-    // recharged work for partner orgs under "SSP - Trading - WECA/Sandwell/
-    // Harrow/Rainford") in addition to its ICT/transformation work — 54% of
-    // its recorded total at North Somerset (£36.1M of £66.6M) sat under
-    // non-IT SSP/trading categories, confirmed 2026-06-21. For all six, keep
-    // only rows whose service/cost-centre description looks IT-related.
-    // Hoople Ltd / Hoople Group Ltd is Herefordshire Council's own wholly-owned
-    // shared-services company (finance, HR, payroll, care commissioning, schools
-    // DSG, highways recharges) -- only its "Business Systems" line is genuine IT.
-    // At Herefordshire ALL £96.5M of Hoople spend sits under non-IT cost centres
-    // (Strategic Finance, All Ages Commissioning, Schools, Learning Disabilities
-    // etc.), dwarfing any IT line; at Lincolnshire the genuine "Business Systems"
-    // IT line (£3.0M) sits alongside a small non-IT tail. Same shared-services
-    // pattern as Delt (Plymouth) and Agilisys (North Somerset) -- keep only rows
-    // whose service/cost-centre description looks IT-related (ruled 2026-07-12,
-    // baked as durable code fix 2026-08-02 replacing the DB-only invalid flags).
-    if (in_array($canon, ['Serco', 'AtkinsRealis', 'Version 1', 'Capita', 'Delt Shared Services', 'Agilisys', 'Hoople'], true)) {
+    // Suppliers counted only on IT or software service lines.
+    if (in_array($canon, ['Serco', 'AtkinsRealis', 'Version 1', 'Capita', 'Delt Shared Services', 'Agilisys', 'Hoople', 'Liberata'], true)) {
         $svc_lower = strtolower($service ?? '');
         $is_it = (bool)preg_match('/\b(it|ict)\b/', $svc_lower)
             || str_contains($svc_lower, 'software')
@@ -1370,18 +1390,7 @@ function process_spend_row(array $row, int $col_s, int $col_a, int $col_d, int $
             || str_contains($svc_lower, 'erp')
             || str_contains($svc_lower, 'business systems');
 
-        // West Dunbartonshire scoped carve-out (2026-08-04): WD's file has
-        // col_service=-1 (Cost Centre is free-text narrative — a global
-        // col_service filter there would drop every OTHER supplier's rows,
-        // the known landmine), so $service is null and the generic IT-test
-        // above binned ALL Capita rows. But WD's raw Cost Centre field
-        // (row index 3) cleanly separates genuine ICT (£2.18M: "Information
-        // services" £1.13M, "ICT Security & Data Recovery" £909k, SIP
-        // telephony) from Capita-as-payment-conduit money that MUST stay
-        // binned (£1.25M: "Cost of Living Capital Fund", cultural "Capital
-        // funding", "Capital Valuation Joint Board", accountancy). Read the
-        // cost centre directly from $row for WD+Capita only and allow just
-        // the genuine-IT signatures — NOT via col_service (no global filter).
+        // West Dunbartonshire: no service column is mapped, so use the raw Cost Centre field (index 3).
         if ($canon === 'Capita'
             && str_contains(strtolower($source['council']), 'west dunbartonshire')) {
             $cc = strtolower(implode(' ', array_map('strval', $row)));
@@ -1395,13 +1404,7 @@ function process_spend_row(array $row, int $col_s, int $col_a, int $col_d, int $
 
         if (!$is_it) return;
 
-        // Even when the service text mentions IT/ICT, some Serco lines are
-        // ICT-flavoured components of a non-IT operational outsourcing
-        // contract (e.g. Lambeth's "ICT Maintenance and Support" sits under
-        // "Highways, Environment & FM" — the same division as Serco's
-        // recurring highways BPO contract, not a corporate IT contract).
-        // Exclude rows whose row data places them in an operational
-        // service area.
+        // Supplier rule, by service area.
         if (in_array($canon, ['Serco', 'AtkinsRealis'], true)) {
             $row_lower = strtolower(implode(' ', $row));
             $is_operational = str_contains($row_lower, 'highways')
@@ -1412,46 +1415,26 @@ function process_spend_row(array $row, int $col_s, int $col_a, int $col_d, int $
         }
     }
 
-    // "Access UK Ltd" is also Suffolk's highways/infrastructure contractor —
-    // £216.9M across 185 records, avg £930k/payment, paid roughly fortnightly
-    // under directorate "Growth, Highways and Infrastructure" — a completely
-    // different business from The Access Group's software products despite
-    // the identical supplier name (same pattern as Haringey's "Access UK Ltd
-    // T/A Adam" above, but here the supplier name is identical to genuine
-    // Access Group payments, so exclude by council + directorate instead).
+    // Supplier rule, by directorate.
     if ($canon === 'The Access Group'
         && str_contains(strtolower($source['council']), 'suffolk')
         && str_contains(strtolower($service ?? ''), 'highways')) {
         return;
     }
 
-    // Same name collision at Sutton: "Access UK Limited" under supplier
-    // category "TAXI AND COACH HIRE" is a transport/taxi contractor, not
-    // The Access Group's software business — £27.8M/171 records, avg
-    // £163k/payment, ~85% of Sutton's apparent tech spend before this
-    // exclusion (2026-06-21).
+    // Supplier rule, by category.
     if ($canon === 'The Access Group'
         && str_contains(strtolower($source['council']), 'sutton')
         && str_contains(strtolower($service ?? ''), 'taxi')) {
         return;
     }
 
-    // At Essex, "XMA LTD"/"XMA LIMITED" payments come through a general
-    // office-supplies punch-out catalogue covering IT hardware, furniture,
-    // stationery, printing, clothing, building repairs etc across every
-    // department (~25,000 records, far more than any peer council) — not a
-    // dedicated IT contract. Only the "IT COSTS" service-coded lines
-    // (~10,000 records, ~£972k) represent genuine tech spend; the rest
-    // (furniture, printing/stationery, repairs, communications, clothing
-    // etc) are general procurement via the same catalogue.
+    // Supplier rule, by service code.
     if ($canon === 'XMA' && str_contains(strtolower($source['council']), 'essex')) {
         if (strtolower(trim($service ?? '')) !== 'it costs') return;
     }
 
-    // Strata Service Solutions is East Devon/Exeter's shared IT company.
-    // Non-IT service lines routed through Strata are excluded.
-    // "Strata Contract Payment" rows are kept but flagged as internal_provider
-    // so they are excluded from headline IT spend totals.
+    // "Strata Contract Payment" rows are kept but flagged internal_provider, so headline totals leave them out.
     $internal_provider = 0;
     if ($canon === 'Strata Service Solutions') {
         $svc_l = strtolower($service ?? '');
@@ -1466,10 +1449,7 @@ function process_spend_row(array $row, int $col_s, int $col_a, int $col_d, int $
         }
     }
 
-    // Civica UK runs non-IT managed services alongside its software products.
-    // Civica Election Services (formerly Electoral Reform Services) is a physical
-    // print/mail/ballot-scanning operation — not IT. School meals and agency staff
-    // rows are also excluded.
+    // Supplier rule, by service line.
     if ($canon === 'Civica UK') {
         $svc_l = strtolower($service ?? '');
         $raw_l = strtolower($supplier_raw ?? '');
@@ -1477,14 +1457,20 @@ function process_spend_row(array $row, int $col_s, int $col_a, int $col_d, int $
             || str_contains($raw_l, 'electoral reform')
             || str_contains($raw_l, 'civica electoral')
             || (str_contains($raw_l, 'civica') && str_contains($raw_l, ' ers'))
-            || str_contains($raw_l, 'civica - ers')) {
-            return;
+            || str_contains($raw_l, 'civica - ers')
+            || str_contains($raw_l, 'civica election')) {
+            // Checked on service, category and the raw row cells, because the software coding can sit in
+            // a column that is neither the service nor the category column.
+            $ces_txt = strtolower(($service ?? '') . ' | ' . ($category ?? '') . ' | ' . implode(' | ', $row));
+            if (!preg_match('/software|system licen[cs]e|\bict maintenance|\bit maintenance/', $ces_txt)) {
+                return;
+            }
         }
         if (str_contains($svc_l, 'school meal')
             || str_contains($svc_l, 'agency staff')) {
             return;
         }
-        // Physical postal dispatch and election canvass printing are not IT
+        // Service-line rule.
         $council_l = strtolower($source['council'] ?? '');
         if (str_contains($council_l, 'oldham') && str_contains($svc_l, 'postage')) {
             return;
@@ -1934,8 +1920,8 @@ foreach ($sources as $source) {
         // Welsh Government: the annual XLSX/ODS file (one per calendar year) has
         // one sheet per month named "January_YYYY", "February_YYYY", etc. in
         // order. Sheet 1 = January, sheet 2 = February, ..., sheet 12 = December.
-        // Amounts are debit entries (all negative) -- abs() is applied in
-        // process_spend_row(). Serial dates (2026 XLSX) are handled globally by
+        // Amounts are debit entries (payments negative, refunds positive) --
+        // negated in process_spend_row(). Serial dates (2026 XLSX) are handled globally by
         // the 40000-60000 numeric detection; DD.MM.YYYY dates (2023/2024 ODS)
         // are handled by the generic 'd.m.Y' format in the date loop.
         // ODS multi-sheet selection now works via parse_ods_rows($sheet_num).
@@ -2092,8 +2078,13 @@ foreach ($sources as $source) {
     // rows share the one file and are split by the paid_date-in-period filter
     // below (Erewash added to that council list). Detected by the bundle URL so
     // any future monthly files keep the static ct_council_config layout.
+    // 2026-12-19: Jul-Sep 2026 bundle moved to XLSX named "Over £500 ..."
+    // (URL-encoded over%20%c2%a3500) -- identical 7-col layout with a title
+    // row above the header, so the same mapping applies. The older monthly
+    // files are "over%20%c2%a3250", so they still fall through untouched.
     if (str_contains(strtolower($source['council']), 'erewash')
-        && str_contains(strtolower($source['url']), 'over%20500')) {
+        && (str_contains(strtolower($source['url']), 'over%20500')
+            || str_contains(strtolower($source['url']), 'over%20%c2%a3500'))) {
         $col_s = 4; $col_a = 5; $col_d = 6; $col_v = 1; $skip = 2;
     }
 
@@ -3135,7 +3126,7 @@ foreach ($sources as $source) {
     // row ("Council Spending over £500: <Month> <Year>") on row 0 with the
     // real header on row 1. Column positions are identical either way --
     // only skip_rows needs to shift when a title row is present.
-    if (str_contains(strtolower($source['council']), 'tyneside')) {
+    if (str_contains(strtolower($source['council']), 'south tyneside')) {
         if ($rows !== null) {
             $hdr0 = array_map('strtolower', array_map('trim', $rows[0] ?? []));
         } else {
