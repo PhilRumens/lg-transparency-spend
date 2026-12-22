@@ -479,8 +479,9 @@ if ($sup_names) {
     $in = implode(',', array_map(fn($s) => $pdo->quote($s), $sup_names));
     $cn_map = [];
     foreach ($pdo->query("SELECT canonical_name, sic_codes, company_number FROM ct_suppliers WHERE canonical_name IN ($in)")->fetchAll() as $row) {
-        $cn_map[$row["canonical_name"]] = $row["company_number"];
-        $sic_map[$row['canonical_name']] = $row['sic_codes'];
+        // keys lower-cased: names can differ from the spend canon only by case
+        $cn_map[mb_strtolower($row["canonical_name"])] = $row["company_number"];
+        $sic_map[mb_strtolower($row['canonical_name'])] = $row['sic_codes'];
     }
 }
 ?>
@@ -499,13 +500,13 @@ if ($sup_names) {
     <?php foreach ($unified_suppliers as $u):
       $has_pay = (float)$u['total_pay'] > 0;
       $sup_type = $type_overrides[$u['supplier']] ?? '';
-      if (!$sup_type && isset($sic_map[$u['supplier']])) {
-          $sic = explode(',', $sic_map[$u['supplier']])[0] ?? '';
+      if (!$sup_type && isset($sic_map[mb_strtolower($u['supplier'])])) {
+          $sic = explode(',', $sic_map[mb_strtolower($u['supplier'])])[0] ?? '';
           $sup_type = $sic_labels_c[substr($sic,0,2)] ?? '';
       }
     ?>
     <tr class="govuk-table__row">
-      <td class="govuk-table__cell"><?php $cn=$cn_map[$u["supplier"]] ?? null; if($cn): ?><a class="govuk-link" href="/contracts/supplier.php?id=<?= htmlspecialchars($cn) ?><?= $c_fy ? '&fy=' . $c_fy : '' ?>"><?= htmlspecialchars($u["supplier"]) ?></a><?php else: ?><?= htmlspecialchars($u["supplier"]) ?><?php endif; ?></td>
+      <td class="govuk-table__cell"><?php $cn=$cn_map[mb_strtolower($u["supplier"])] ?? null; if($cn): ?><a class="govuk-link" href="/contracts/supplier.php?id=<?= htmlspecialchars($cn) ?><?= $c_fy ? '&fy=' . $c_fy : '' ?>"><?= htmlspecialchars($u["supplier"]) ?></a><?php else: ?><?= htmlspecialchars($u["supplier"]) ?><?php endif; ?></td>
       <td class="govuk-table__cell" style="font-size:0.8rem;color:#505a5f"><?= htmlspecialchars($sup_type) ?></td>
       <td class="govuk-table__cell govuk-table__cell--numeric">
         <?= $has_pay ? fmt_value((float)$u['total_pay']) : '<span style="color:#505a5f">—</span>' ?>
