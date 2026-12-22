@@ -541,6 +541,11 @@ function process_spend_row(array $row, int $col_s, int $col_a, int $col_d, int $
     $raw_amt    = preg_replace('/[^0-9.,\-]/', '', $amount_raw_str);
     $amount_str = preg_replace('/[^0-9.\-]/', '', str_replace(',', '', $raw_amt));
     $amount     = (float)$amount_str;
+    // Accounting-style negatives: "(532.77)", "(£532.77)", "£(532.77)". The sanitiser
+    // above drops the brackets, so treat a fully bracketed amount as a credit.
+    if (preg_match('/^\(.*\d.*\)$/u', preg_replace('/[\s£$€]|GBP/u', '', $amount_raw_str))) {
+        $amount = -abs($amount);
+    }
     // Welsh Government: the ledger export records PAYMENTS as negative debit
     // entries and refunds / reversals / credit notes as POSITIVE. The old rule
     // only abs()'d the negatives, so every refund was stored as a second
