@@ -62,7 +62,7 @@ if ($supplier_info) {
     // Financial year + region filters
     $fy = $_GET['fy'] ?? '2025';
     $fy_options = ['all' => 'All years', '2025' => '2025/26', '2024' => '2024/25', '2023' => '2023/24', '2022' => '2022/23'];
-    $region_filter = isset($_GET['region']) ? $_GET['region'] : 'England';
+    $region_filter = isset($_GET['region']) ? $_GET['region'] : '';  // default: all areas
     $lad_prefix_map = ['England' => 'E', 'Scotland' => 'S', 'Wales' => 'W', 'Northern Ireland' => 'N'];
     $lad_prefix = $lad_prefix_map[$region_filter] ?? '';
 
@@ -224,7 +224,7 @@ if ($supplier_info) {
     echo '<div class="govuk-form-group govuk-!-margin-bottom-0"><label class="govuk-label govuk-!-font-size-16" for="q">Search</label>';
     echo '<input class="govuk-input govuk-input--width-20" id="q" name="q" type="text" value="' . htmlspecialchars($search_q) . '"></div>';
     echo '<button class="govuk-button govuk-!-margin-bottom-0" type="submit">Filter</button>';
-    if ($search_q || $fy !== '2025' || $region_filter !== 'England') echo ' <a href="/contracts/supplier.php" class="govuk-link" style="line-height:40px">Clear</a>';
+    if ($search_q || $fy !== '2025' || $region_filter !== '') echo ' <a href="/contracts/supplier.php" class="govuk-link" style="line-height:40px">Clear</a>';
     echo '</form>';
 
     $list_total_contracts = array_sum(array_column($visible_suppliers, 'contract_count'));
@@ -261,7 +261,7 @@ if ($supplier_info) {
                . ' with part-year data, which the <a class="govuk-link" href="/contracts/council.php' . $councils_qs . '">Councils page</a> leaves out.</p>';
         }
     }
-    $qs_base = ($fy !== '2025' ? '&fy=' . urlencode($fy) : '') . ($region_filter !== 'England' ? '&region=' . urlencode($region_filter) : '') . ($search_q ? '&q=' . urlencode($search_q) : '');
+    $qs_base = ($fy !== '2025' ? '&fy=' . urlencode($fy) : '') . ($region_filter !== '' ? '&region=' . urlencode($region_filter) : '') . ($search_q ? '&q=' . urlencode($search_q) : '');
     $sort_link = function($col, $label) use ($sort_col, $sort_dir, $qs_base) {
         $new_dir = ($sort_col === $col && $sort_dir === 'desc') ? 'asc' : 'desc';
         $arrow = $sort_col === $col ? ($sort_dir === 'desc' ? ' ▾' : ' ▴') : '';
