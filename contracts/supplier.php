@@ -317,6 +317,60 @@ if ($supplier_info) {
     exit;
 }
 
+// ── Placeholder supplier names (2026-12-22) ──────────────────────────────
+// Councils sometimes publish "Supplier not stated", "REDACTED", "Various" etc. These are not
+// companies, so show a short note + per-council counts instead of a company-style page.
+if (!$supplier_info && preg_match('/^(supplier )?not (stated|known|disclosed|provided|applicable)$|redact|withheld|^various\b|^multiple\b|^unknown$|^n\/?a$|^tb[ca]$|^none$|^-+$|^personal data|^confidential/i', trim($search_name))) {
+    $ph = $pdo->prepare("
+        SELECT c.council, MAX(cc.lad_code) AS lad_code,
+               SUM(c.pay_n) AS pay_n, SUM(c.pay_v) AS pay_v, SUM(c.reg_n) AS reg_n, SUM(c.reg_v) AS reg_v
+        FROM (
+            SELECT council, COUNT(*) AS pay_n, SUM(amount) AS pay_v, 0 AS reg_n, 0 AS reg_v
+            FROM ct_transparency_spend
+            WHERE supplier_canon = ? AND internal_provider = 0
+              AND (validation_status IS NULL OR validation_status != 'invalid')
+            GROUP BY council
+            UNION ALL
+            SELECT council, 0, 0, COUNT(*), SUM(COALESCE(value_amount,0))
+            FROM ct_contract_register_entries
+            WHERE supplier_canon = ? AND is_tech = 1
+            GROUP BY council
+        ) c
+        LEFT JOIN ct_council_config cc ON cc.council = c.council
+        GROUP BY c.council
+        ORDER BY SUM(c.pay_v) + SUM(c.reg_v) DESC
+    ");
+    $ph->execute([$search_name, $search_name]);
+    $ph_rows = $ph->fetchAll(PDO::FETCH_ASSOC);
+    layout_head($search_name . ' – Supplier Overview');
+    echo '<a href="/contracts/supplier.php" class="govuk-back-link">All suppliers</a>';
+    echo '<h1 class="govuk-heading-xl govuk-!-margin-bottom-2">' . htmlspecialchars($search_name) . '</h1>';
+    echo '<p class="govuk-body-l">The council published these records without naming the supplier, so they can\'t be linked to a company. The spend and contracts still count in council totals.</p>';
+    if ($ph_rows) {
+        echo '<table class="govuk-table"><thead class="govuk-table__head"><tr class="govuk-table__row">'
+           . '<th class="govuk-table__header">Council</th>'
+           . '<th class="govuk-table__header govuk-table__header--numeric">Payments</th>'
+           . '<th class="govuk-table__header govuk-table__header--numeric">Paid</th>'
+           . '<th class="govuk-table__header govuk-table__header--numeric">Tech contracts</th>'
+           . '<th class="govuk-table__header govuk-table__header--numeric">Contract value</th>'
+           . '</tr></thead><tbody class="govuk-table__body">';
+        foreach ($ph_rows as $r) {
+            $cname = htmlspecialchars($r['council']);
+            $cell = $r['lad_code'] ? '<a class="govuk-link" href="/contracts/council.php?id=' . htmlspecialchars($r['lad_code']) . '">' . $cname . '</a>' : $cname;
+            echo '<tr class="govuk-table__row"><td class="govuk-table__cell">' . $cell . '</td>'
+               . '<td class="govuk-table__cell govuk-table__cell--numeric">' . number_format((int)$r['pay_n']) . '</td>'
+               . '<td class="govuk-table__cell govuk-table__cell--numeric">' . ((int)$r['pay_n'] ? fmt_value((float)$r['pay_v']) : '—') . '</td>'
+               . '<td class="govuk-table__cell govuk-table__cell--numeric">' . number_format((int)$r['reg_n']) . '</td>'
+               . '<td class="govuk-table__cell govuk-table__cell--numeric">' . ((int)$r['reg_n'] ? fmt_value((float)$r['reg_v']) : '—') . '</td></tr>';
+        }
+        echo '</tbody></table>';
+    } else {
+        echo '<p class="govuk-body">No technology payments or contracts are held under this name.</p>';
+    }
+    layout_foot(true);
+    exit;
+}
+
 // ── Payments across all councils ─────────────────────────────────────────
 $pay_stmt = $pdo->prepare("
     SELECT t.lad_code, t.council, cc.council_type, cc.region,

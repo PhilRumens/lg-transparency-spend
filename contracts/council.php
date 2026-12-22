@@ -31,7 +31,7 @@ if (!preg_match('/^[A-Z]\d{8}$/', $lad_code)) {
     // Default to England only when the region param is entirely absent (first
     // visit). An explicitly-empty region (region=) means the user chose "All
     // areas", so honour it rather than collapsing back to England.
-    $region_filter = array_key_exists('region', $_GET) ? $_GET['region'] : 'England';
+    $region_filter = array_key_exists('region', $_GET) ? $_GET['region'] : '';  // default: all areas
 
     // If FY filter is active, re-query with date range
     if ($fy !== 'all') {
@@ -142,7 +142,7 @@ if (!preg_match('/^[A-Z]\d{8}$/', $lad_code)) {
     echo '<div class="govuk-form-group govuk-!-margin-bottom-0"><label class="govuk-label govuk-!-font-size-16" for="q">Search</label>';
     echo '<input class="govuk-input govuk-input--width-10" id="q" name="q" type="text" value="' . htmlspecialchars($search_q) . '"></div>';
     echo '<button class="govuk-button govuk-!-margin-bottom-0" type="submit">Filter</button>';
-    if ($search_q || $fy != '2025' || $ctype_filter || $region_filter !== 'England') echo ' <a href="/contracts/council.php" class="govuk-link" style="line-height:40px">Clear</a>';
+    if ($search_q || $fy != '2025' || $ctype_filter || $region_filter !== '') echo ' <a href="/contracts/council.php" class="govuk-link" style="line-height:40px">Clear</a>';
     echo '</form>';
 
     $list_total_spend    = array_sum(array_column($visible_councils, 'total_spend'));
