@@ -1402,6 +1402,9 @@ function process_spend_row(array $row, int $col_s, int $col_a, int $col_d, int $
                 || str_contains($cc, 'cash receipting');
         }
 
+        // Capita SWAN (Scottish Wide Area Network) lines count as tech whatever the department.
+        if ($canon === 'Capita' && preg_match('/\bswan\b/i', (string)$supplier_raw)) $is_it = true;
+
         if (!$is_it) return;
 
         // Supplier rule, by service area.
