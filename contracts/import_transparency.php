@@ -481,6 +481,14 @@ function process_spend_row(array $row, int $col_s, int $col_a, int $col_d, int $
         return;
     }
 
+    // Supplier exclusion, by the source's service column (adult-care placements, not software).
+    if (str_contains(strtolower($source['council']), 'cardiff')
+        && stripos($supplier_raw, 'access uk') === 0
+        && ($cardiff_cs = (int)($source['col_service'] ?? -1)) >= 0
+        && stripos((string)($row[$cardiff_cs] ?? ''), 'for adults') !== false) {
+        return;
+    }
+
     // Supplier rule, by expense category.
     if ($col_cat >= 0
         && str_contains(strtolower($source['council']), 'kent')
