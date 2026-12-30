@@ -111,7 +111,7 @@ foreach ($LAYERS as $lk => $ldef) {
 }
 
 function fmt_lgam_value(float $v): string {
-    if ($v >= 1e9) return '£' . number_format($v / 1e9, 1) . 'bn';
+    if ($v >= 1e9) return '£' . number_format($v / 1e9, 2) . 'bn';
     if ($v >= 1e6) return '£' . number_format($v / 1e6, 1) . 'M';
     if ($v >= 1e3) return '£' . number_format($v / 1e3, 0) . 'k';
     return '£' . number_format($v, 0);

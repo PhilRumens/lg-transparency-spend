@@ -147,7 +147,7 @@ if (!preg_match('/^[A-Z]\d{8}$/', $lad_code)) {
 
     $list_total_spend    = array_sum(array_column($visible_councils, 'total_spend'));
     $list_total_payments = array_sum(array_column($visible_councils, 'payment_count'));
-    $spend_fmt = $list_total_spend >= 1e9 ? '£' . number_format($list_total_spend/1e9,1) . 'bn'
+    $spend_fmt = $list_total_spend >= 1e9 ? '£' . number_format($list_total_spend/1e9,2) . 'bn'
                : ($list_total_spend >= 1e6 ? '£' . number_format($list_total_spend/1e6,1) . 'm' : '£' . number_format($list_total_spend/1e3,0) . 'k');
     echo '<div class="govuk-grid-row govuk-!-margin-bottom-4">';
     foreach ([

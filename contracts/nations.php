@@ -126,7 +126,7 @@ $all_payments = array_sum(array_column($ca_groups, 'payment_count'))
               + $no_ca_payments;
 
 function fmt_spend(float $v): string {
-    if ($v >= 1e9) return '£' . number_format($v/1e9, 1) . 'bn';
+    if ($v >= 1e9) return '£' . number_format($v/1e9, 2) . 'bn';
     if ($v >= 1e6) return '£' . number_format($v/1e6, 0) . 'm';
     if ($v > 0)    return '£' . number_format($v, 0);
     return '—';
